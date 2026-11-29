@@ -258,6 +258,23 @@ select_herdr_layout() {
   fi
 }
 
+install_rust_analyzer() {
+  echo "==> rust-analyzer"
+
+  if ! command -v rustup >/dev/null; then
+    echo "  skipped  rustup is missing. Install it from https://rustup.rs, then run install.sh again."
+    return
+  fi
+
+  if [[ "$(rustup component list --installed)" == *rust-analyzer* ]]; then
+    echo "  ok       rust-analyzer is already installed"
+    return
+  fi
+
+  rustup component add rust-analyzer
+  echo "  added    rust-analyzer, for the Neovim Rust LSP"
+}
+
 install_skills() {
   echo "==> Agent skills"
 
@@ -302,4 +319,5 @@ link_files
 sync_files
 create_local_files
 select_herdr_layout
+install_rust_analyzer
 install_skills
