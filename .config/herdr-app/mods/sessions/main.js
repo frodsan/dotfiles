@@ -1936,6 +1936,8 @@ export default class Sessions extends View {
     this.composer = { folder: p.folder, section: p.section, where: "worktree", whereTouched: false, folderTouched: false, autoFor: null, model: localStorage.getItem("composer.model") || null, effort: localStorage.getItem("composer.effort") || null, mode: localStorage.getItem("composer.mode") || "auto", focus: Boolean(shared("focus.on")) || localStorage.getItem("composer.focus") === "1", starting: null, error: null };
     this.message = TextareaState.new({ placeholder: conf().composerPlaceholder || "What fire are we putting out first?", rows: 7, value: p.text ?? "" });
     this.message.on("change", (_e, cx) => cx.notify());
+    // The textarea takes ⌘↵ before the dialog's key handler sees it, and reports it as a secondary submit.
+    this.message.on("submit", (e, cx) => { if (e?.secondary) this.startSession(cx); });
     if (!composerKeysBound) {
       composerKeysBound = true;
       cx.bind_keys([
