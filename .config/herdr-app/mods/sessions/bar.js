@@ -79,8 +79,7 @@ export function renderBar(view, isChat) {
   syncPanel(view, space, panel, body, enabled);
   const toolButton = (id, label, icon) => {
     const tracked = (shared("tools.panes") ?? {})[`${space?.id}|${id}`];
-    const tabbed = (shared("tools.tabs") ?? {})[`${space?.id}|${id}`]?.tab;
-    const on = id === "files" ? Boolean(tabbed) && space?.tabs?.some(x => x.id === tabbed && x.active) : Boolean(tracked) && panes().some(p => p.pane === tracked);
+    const on = Boolean(tracked) && panes().some(p => p.pane === tracked);
     return h_flex().id(`tool-${id}`).h(26).px(8).gap(5).flex_none().items_center().rounded(6)
       .text_size(12).bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted)
       .hover(s => s.bg(t.hover)).on_mouse_down("left", stop)

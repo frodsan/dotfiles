@@ -624,30 +624,25 @@ function review(pr, t) {
   return ["Review", t.dim];
 }
 
+const sidebarHidden = () => {
+  const find = (node, id) => (node?.id === id ? node : (node?.children ?? []).map((c) => find(c, id)).find(Boolean));
+  return Boolean(find(layout(), "sidebar")?.hidden);
+};
+
 const openWelcome = () => openOverlay({ mod: "sessions", kind: "dialog", width: 620, height: 700, props: { welcome: true } });
 
 export default class Sessions extends View {
   init(_props, cx) {
-    if (props()?.bar) return initBar(this);
+    if (props()?.bar) {
+      initBar(this);
+      // Herdr sends a command only to copies on screen, so the header misses them while the sidebar is hidden.
+      // The tab bar takes them then.
+      return this.readCommands(cx, () => !sidebarHidden());
+    }
     if (props()?.pr) { this.panel = new PullRequestPanel(); return this.panel.init(_props, cx); }
     if (props()?.header) {
       cx.timer.every(2000, (cx) => cx.notify());
-      cx.spawn(async (cx) => {
-        for (;;) {
-          const command = await nextCommand();
-          try {
-            if (command.startsWith("ext-")) this.toggleExtension(command.slice(4));
-            else if (command === "focus") await this.focusPressed();
-            else if (command === "chats") this.toggleChats();
-            else if (command === "reviews") this.toggleReviews();
-            else setShared("sessions.forward", { command, at: Date.now() });
-          } catch (e) {
-            notify({ title: `Could not run sessions.${command}`, body: String(e?.message ?? e), level: "error" });
-          }
-          cx.notify();
-        }
-      });
-      return;
+      return this.readCommands(cx, sidebarHidden);
     }
     if (props()?.composer) return this.initComposer(cx);
     if (props()?.menu?.snoozeOnly) return this.initSnooze(cx);
@@ -901,6 +896,25 @@ export default class Sessions extends View {
     return spaces().find((space) => space.active) ?? null;
   }
 
+  readCommands(cx, skip) {
+    cx.spawn(async (cx) => {
+      for (;;) {
+        const command = await nextCommand();
+        if (skip()) continue;
+        try {
+          if (command.startsWith("ext-")) this.toggleExtension(command.slice(4));
+          else if (command === "focus") await this.focusPressed();
+          else if (command === "chats") this.toggleChats();
+          else if (command === "reviews") this.toggleReviews();
+          else setShared("sessions.forward", { command, at: Date.now() });
+        } catch (e) {
+          notify({ title: `Could not run sessions.${command}`, body: String(e?.message ?? e), level: "error" });
+        }
+        cx.notify();
+      }
+    });
+  }
+
   async focusPressed() {
     const elsewhere = this.chatsMode || this.reviewsMode || this.activeView() !== "work";
     this.setChatsMode(false);
@@ -1035,34 +1049,7 @@ export default class Sessions extends View {
     if (viewExt) return run(viewExt.github);
     if (command === "github") {
       if (info.pr?.url) exec("open", [info.pr.url]);
-    } else if (command === "files") {
-      const key = `${s.id}|files`;
-      const tabs = shared("tools.tabs") ?? {};
-      const tab = s.tabs.find((x) => x.id === tabs[key]?.tab);
-      const current = s.tabs.find((x) => x.active);
-      if (tab && current?.id === tab.id) {
-        const back = s.tabs.find((x) => x.id === tabs[key].back && x.id !== tab.id) ?? s.tabs.find((x) => x.id !== tab.id);
-        if (back) run("tab.select", { id: back.id });
-        return;
-      }
-      if (tab) {
-        setShared("tools.tabs", { ...tabs, [key]: { ...tabs[key], back: current?.id ?? null } });
-        run("tab.select", { id: tab.id });
-        return;
-      }
-      const ps = panes();
-      const folder = place(s, ps);
-      const before = new Set(s.tabs.map((x) => x.id));
-      cx.spawn(async (cx) => {
-        const shell = await exec("sh", ["-c", 'dscl . -read "/Users/$USER" UserShell 2>/dev/null | awk \'{print $2}\'']).catch(() => null);
-        run("tab.new", { space: s.id, name: "Files", folder, argv: [shell?.stdout.trim() || "/bin/zsh", "-ilc", "nvim ."] });
-        for (let i = 0; i < 20; i++) {
-          const added = spaces().find((x) => x.id === s.id)?.tabs.find((x) => !before.has(x.id));
-          if (added) { setShared("tools.tabs", { ...(shared("tools.tabs") ?? {}), [key]: { tab: added.id, back: current?.id ?? null } }); break; }
-          await new Promise((resolve) => cx.timer.after(100, resolve));
-        }
-      });
-    } else if (command === "changes") {
+    } else if (command === "files" || command === "changes") {
       const ps = panes();
       const pane = toolPane(command, s, ps);
       if (pane) {

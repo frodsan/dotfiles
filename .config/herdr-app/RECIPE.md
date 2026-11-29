@@ -43,7 +43,7 @@ Type is Herdr's UI font. Sidebar rows are 13px, meta lines 11px to 12px.
 | `⌘↑`, `⌘↓` | Previous and next session in the order the sidebar shows. |
 | `⇧⌘F` | Focus mode. It shows starred sessions only and turns sounds off. |
 | `⇧⌘G` | Opens the pull request on GitHub. |
-| `⌘E` | Files: Neovim in a tab, in the session's worktree. |
+| `⌘E` | Files: Neovim in a pane on the right, in the session's worktree. |
 | `⌥⌘C` | Changes: lazygit in a pane on the right. |
 | `⇧⌘T` | A "Rails console" tab running `bin/rails console`. |
 | `⌥⌘P` | Shows or hides the Pull request panel. |
