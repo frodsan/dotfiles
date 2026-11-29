@@ -39,6 +39,7 @@ Type is Herdr's UI font. Sidebar rows are 13px, meta lines 11px to 12px.
 | Key | Action |
 |---|---|
 | `⌘N` | New session dialog. It takes a prompt and a folder. |
+| `⌘B` | Shows or hides the sidebar. |
 | `⌘↑`, `⌘↓` | Previous and next session in the order the sidebar shows. |
 | `⇧⌘F` | Focus mode. It shows starred sessions only and turns sounds off. |
 | `⇧⌘G` | Opens the pull request on GitHub. |
