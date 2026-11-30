@@ -309,6 +309,8 @@ export default class Chats extends View {
       await exec("mkdir", ["-p", CHATS_CWD()]);
       const id = newUuid();
       await updateChatsMeta((m) => { m[id] = { name: "New chat", createdAt: Date.now() }; });
+      // chats.new runs in the background copy, so tell the list copy to reload now, not on its 10s timer.
+      setShared("chats.changed", Date.now());
       await this.openChat({ id, name: "New chat" });
       await this.loadChats(cx);
     });
