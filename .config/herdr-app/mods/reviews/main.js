@@ -151,6 +151,8 @@ function selectReview(url) {
   run("layout.select", { stack: "views", child: "reviews-view" });
 }
 
+const isRefreshing = () => (shared("reviews.refresh") ?? 0) > (shared("reviews.list")?.at ?? 0);
+
 export default class Reviews extends View {
   init(_props, cx) {
     if (props()?.watch) return this.initWatch(cx);
@@ -170,6 +172,12 @@ export default class Reviews extends View {
       cx.timer.every(2000, (cx) => cx.notify());
       return;
     }
+    // The watch copy fetches. Redraw when a refresh starts or ends, so the spinner shows and stops.
+    cx.timer.every(500, (cx) => {
+      if (isRefreshing() === this.refreshing) return;
+      this.refreshing = isRefreshing();
+      cx.notify();
+    });
     cx.timer.every(30000, (cx) => cx.notify());
   }
 
@@ -292,6 +300,7 @@ export default class Reviews extends View {
   renderList() {
     const t = theme();
     const data = shared("reviews.list");
+    const refreshing = isRefreshing();
     const settled = settledReviews();
     const live = items().filter((pr) => !settled[pr.url]);
     const waiting = live.filter((pr) => !isSnoozed(pr));
@@ -320,9 +329,9 @@ export default class Reviews extends View {
     return v_flex().size_full().min_h(0).bg(t.chrome).text_color(t.foreground)
       .child(h_flex().flex_none().px(14).pt(4).pb(2).gap(8).items_center()
         .child(div().flex_1().text_size(12.5).font_medium().child(data ? `Reviews · ${waiting.length}` : "Reviews"))
-        .child(div().id("reviews-refresh").p(4).rounded(6).text_color(t.dim).cursor_pointer().hover((st) => st.bg(t.hover).text_color(t.foreground)).tooltip("Ask GitHub again now")
-          .on_click(() => setShared("reviews.refresh", Date.now()))
-          .child(svg(ICON("refresh")).size(12))))
+        .child(div().id("reviews-refresh").p(4).rounded(6).text_color(t.dim).cursor_pointer().hover((st) => st.bg(t.hover).text_color(t.foreground)).tooltip(refreshing ? "Refreshing…" : "Refresh")
+          .on_click((_e, cx) => { if (!refreshing) { setShared("reviews.refresh", Date.now()); cx.notify(); } })
+          .child(refreshing ? svg(SICON("spinner")).size(12).spin(900) : svg(ICON("refresh")).size(12))))
       .when(Boolean(data?.error), (el) => el.child(div().flex_none().px(14).pb(4).text_size(11).text_color(t.blocked).child(data?.error ?? "")))
       .child(v_flex().id("reviews-list").flex_1().min_h(0).px(8).pb(14).gap(2).overflow_y_scrollbar()
         .when(!data, (el) => el.child(div().px(8).py(8).text_size(12.5).text_color(t.dim).child("Asking GitHub…")))
