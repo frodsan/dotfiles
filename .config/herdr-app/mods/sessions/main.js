@@ -799,6 +799,17 @@ export default class Sessions extends View {
     return this.remotes[key];
   }
 
+  // The Refresh button. It asks git and GitHub now, and shows a spinner until the pull requests come back.
+  refreshNow(cx) {
+    if (this.manualRefresh) return;
+    this.manualRefresh = true;
+    this.prsRefreshedAt = 0;
+    this.refreshGit(cx);
+    this.refreshPullRequests(cx);
+    if (!this.prsRefreshing) this.manualRefresh = false;
+    cx.notify();
+  }
+
   refreshPullRequests(cx) {
     if (this.prsRefreshing || Date.now() - (this.prsRefreshedAt ?? 0) < prInterval() - 500) return;
     const branches = [...new Map(Object.values(this.git).filter((g) => g?.branch && !DEFAULT_BRANCHES.has(g.branch)).map((g) => [this.prKey(g), g])).values()];
@@ -838,6 +849,7 @@ export default class Sessions extends View {
       } finally {
         this.prsRefreshing = false;
         this.prsRefreshedAt = Date.now();
+        if (this.manualRefresh) { this.manualRefresh = false; cx.notify(); }
       }
     });
   }
@@ -1024,7 +1036,7 @@ export default class Sessions extends View {
     if (command === "chats") return this.toggleChats();
     if (command === "reviews") return this.toggleReviews();
     if (command === "checkout-pr") return this.checkoutPr(cx);
-    if (command === "new-session") return this.openComposer();
+    if (command === "new-session") return sidebarList() === "chats" ? run("chats.new") : this.openComposer();
     if (command === "dev") return this.openDev(cx);
     if (command === "settings") return openSettings();
     if (command === "welcome") return openWelcome();
@@ -1742,6 +1754,10 @@ export default class Sessions extends View {
       .hover((st) => st.bg(t.hover).text_color(t.foreground)).tooltip(tip).on_click(onClick).child(svg(ICON(icon)).size(13));
     const heading = h_flex().flex_none().px(14).pt(4).pb(8).gap(2).items_center()
       .child(div().flex_1().text_size(12.5).font_medium().text_color(t.foreground).child("Sessions"))
+      .child(div().id("sessions-refresh").p(4).rounded(6).text_color(t.dim).cursor_pointer()
+        .hover((st) => st.bg(t.hover).text_color(t.foreground)).tooltip(this.manualRefresh ? "Refreshing…" : "Refresh")
+        .on_click((_e, cx) => this.refreshNow(cx))
+        .child(this.manualRefresh ? svg(ICON("spinner")).size(13).spin(900) : svg(ICON("refresh")).size(13)))
       .child(button("folder-add", "Add a folder", "folder-plus", (_e, cx) => cx.spawn(async (cx) => { await this.addPickedFolder(); cx.notify(); })))
       .child(button("session-new", "New session (⌘N)", "plus", () => run("sessions.new-session")));
     return v_flex().size_full().min_h(0).bg(t.chrome)

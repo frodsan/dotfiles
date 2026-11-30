@@ -19,7 +19,7 @@ export default class Shortcuts extends View {
     const t = theme();
     const columns = [
       ["Sessions", [
-        ["sessions.new-session", "New session"],
+        ["sessions.new-session", "New session, or new chat in chats"],
         ["sessions.prev", "Previous session"],
         ["sessions.next", "Next session"],
         ["sessions.focus", "Focus mode"],
@@ -33,7 +33,6 @@ export default class Shortcuts extends View {
         ["sessions.pull-request", "Pull request"],
         ["sessions.rails", "Rails console"],
         ["sessions.chats", "Chats with Claude"],
-        ["sessions.new-chat", "New chat"],
         ["sessions.reviews", "Reviews"],
       ]],
       ["From Herdr", [

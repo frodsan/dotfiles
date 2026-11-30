@@ -11,7 +11,7 @@ Left to right:
 1. **Sidebar**, 296px wide, between 200px and 520px, background `chrome`, `#1f1e1d`. Top to bottom:
    - Brand row, 46px, Herdr's `workspace-chrome` mod. It drags the window.
    - Header row, 34px, 14px icons in `dim`, `#85837b`. On the left: chats, focus mode, reviews with a 7px `accent` dot while pull requests wait, and one icon per sidebar extension. On the right: settings. An active icon is `accent`, `#d97757`, on `raised`, `#30302e`.
-   - The list, a stack of three children: sessions, chats and reviews. The sessions list shows first, under a "Sessions" heading with add a folder and new session buttons.
+   - The list, a stack of three children: sessions, chats and reviews. The sessions list shows first, under a "Sessions" heading with refresh, add a folder and new session buttons. Refresh asks git and GitHub now and spins until the pull requests come back.
    - Two 0px blocks: a background copy of `chats` and `custom-commands`.
    - Footer, 69px, `workspace-chrome` with its footer role: Settings and Add machine.
 2. **Work column**. Top to bottom:
@@ -38,7 +38,7 @@ Type is Herdr's UI font. Sidebar rows are 13px, meta lines 11px to 12px.
 
 | Key | Action |
 |---|---|
-| `⌘N` | New session dialog. It takes a prompt and a folder. |
+| `⌘N` | New session dialog. It takes a prompt and a folder. While the sidebar shows the chats list, it starts a new chat. |
 | `⌘B` | Shows or hides the sidebar. |
 | `⌘↑`, `⌘↓` | Previous and next session in the order the sidebar shows. |
 | `⇧⌘F` | Focus mode. It shows starred sessions only and turns sounds off. |
@@ -49,7 +49,6 @@ Type is Herdr's UI font. Sidebar rows are 13px, meta lines 11px to 12px.
 | `⌥⌘P` | Shows or hides the Pull request panel. |
 | `⇧⌘C` | Swaps the sessions list and the chats list. |
 | `⇧⌘R` | Swaps the sessions list and the reviews list. |
-| `⇧⌘N` | New chat. |
 | `⇧⌘,` | Firehouse settings. The gear in the header opens it too. |
 | `⌘,` | A Claude session in the folder that holds this config. |
 | `⇧⌘/` | Keyboard shortcuts dialog. |
