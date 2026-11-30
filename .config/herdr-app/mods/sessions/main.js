@@ -143,7 +143,8 @@ function autoFixPrompt(state, parts) {
 
 function setAutoFix(id, on) {
   const all = { ...map("pr.autoFix") };
-  if (on) all[id] = { handled: [], rounds: 0 };
+  // kick: run the first round as soon as Claude is idle, even while you look at the session.
+  if (on) all[id] = { handled: [], rounds: 0, kick: true };
   else delete all[id];
   setShared("pr.autoFix", all);
   const status = { ...map("pr.autoFixStatus") };
@@ -683,6 +684,7 @@ export default class Sessions extends View {
       this.refreshGit(cx);
       this.autoSettle(cx);
       this.runRequests(cx);
+      this.kickAutoFix(cx);
       this.runSpinoffs(cx);
     });
     cx.timer.every(PR_FRESH_MS, (cx) => this.refreshPullRequests(cx));
@@ -1205,6 +1207,13 @@ export default class Sessions extends View {
     setShared("pr.autoFixOffer", all);
   }
 
+  // Starts the first round of a session that just turned auto-fix on, once Claude is idle.
+  kickAutoFix(cx) {
+    const idle = (id) => { const s = spaces().find((sp) => sp.id === id); return s && s.status !== "working" && s.status !== "blocked"; };
+    const id = Object.entries(map("pr.autoFix")).find(([id, c]) => c.kick && idle(id))?.[0];
+    if (id) this.runAutoFix(cx, id);
+  }
+
   runAutoFix(cx, now = null) {
     const enabled = map("pr.autoFix");
     if (!Object.keys(enabled).length) return;
@@ -1216,6 +1225,7 @@ export default class Sessions extends View {
         const space = spaces().find((sp) => sp.id === id);
         if (now && id !== now) continue;
         if (!space || space.status === "working" || space.status === "blocked") continue;
+        if (config.kick) { const { kick, ...rest } = map("pr.autoFix")[id] ?? {}; setShared("pr.autoFix", { ...map("pr.autoFix"), [id]: rest }); }
         const offering = space.active && id !== now;
         if (map("pr.autoFixStatus")[id]?.state === "needs_you" || config.paused) continue;
         const row = this.info(space, ps);
@@ -1236,6 +1246,7 @@ export default class Sessions extends View {
         const threads = state.threads.filter((x) => !handled.has(x.key));
         const rounds = (config.rounds ?? 0) + (threads.length ? 1 : 0);
         const base = { ...config, handled: [...handled].slice(-500), number: state.number };
+        delete base.kick;
         if (threads.length && rounds > AUTOFIX_ROUNDS) {
           setShared("pr.autoFix", { ...map("pr.autoFix"), [id]: { ...base, paused: `${AUTOFIX_ROUNDS} rounds on review comments` } });
           autoNotify({ title: `Auto-fix paused: ${row.name}`, body: `It handled review comments ${AUTOFIX_ROUNDS} times. Look at the PR, then turn auto-fix off and on to continue.`, level: "warning" });

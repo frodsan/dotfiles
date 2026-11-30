@@ -271,7 +271,7 @@ export class PullRequestPanel {
         .child(this.button("pr-autofix", shared("pr.autoFix")?.[c.s.id] ? "Auto-fix on ✓" : "Auto-fix", () => {
           const all = { ...(shared("pr.autoFix") ?? {}) };
           if (all[c.s.id]) delete all[c.s.id];
-          else all[c.s.id] = { handled: [], rounds: 0 };
+          else all[c.s.id] = { handled: [], rounds: 0, kick: true };
           setShared("pr.autoFix", all);
           const status = { ...(shared("pr.autoFixStatus") ?? {}) };
           delete status[c.s.id];
