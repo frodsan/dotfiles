@@ -7,6 +7,7 @@ const SICON = (name) => `mods/sessions/assets/${name}.svg`;
 const conf = () => shared("firehouse.settings") ?? {};
 const base = (path) => (path ?? "").replace(/\/+$/, "").split("/").pop() || "~";
 const DAY_MS = 24 * 60 * 60000;
+const GAP = "\u0001gap:";
 const refreshMs = () => (conf().reviewsRefreshMinutes ?? 5) * 60000;
 
 const REVIEWS_QUERY = `query {
@@ -606,11 +607,126 @@ export default class Reviews extends View {
       .when(this.draft?.kind === "reply" && this.draft.thread === th.id, (el) => el.child(this.draftBox(t)));
   }
 
+  // Expanding the hidden lines around hunks, like GitHub's expand buttons. A gap is the hidden range before
+  // hunk i, with i = hunks.length for the range after the last hunk. this.expand[key][i] = { down, up }
+  // counts the lines shown after the previous hunk and before the next one. Lines come from the file at the
+  // head commit. Hidden lines are unchanged, so the head text is right for both sides.
+  expandKey(file) {
+    return `${this.pr?.url}@${this.pr?.headRefOid}|${file.filename}`;
+  }
+
+  revealed(file) {
+    return Object.values(this.expand?.[this.expandKey(file)] ?? {}).reduce((sum, g) => sum + g.down + g.up, 0);
+  }
+
+  patchLines(file) {
+    const raw = file.patch.split("\n");
+    const state = this.expand?.[this.expandKey(file)];
+    const canExpand = file.status !== "added" && file.status !== "removed";
+    if (!canExpand) return raw;
+    const hunks = [];
+    for (const line of raw) {
+      const m = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)/);
+      if (m) { hunks.push({ header: line, oldStart: Number(m[1]), newStart: Number(m[2]), lines: [] }); continue; }
+      if (hunks.length) hunks[hunks.length - 1].lines.push(line);
+    }
+    for (const h of hunks) {
+      let o = h.oldStart;
+      let n = h.newStart;
+      for (const line of h.lines) {
+        if (line.startsWith("\\")) continue;
+        if (!line.startsWith("+")) o += 1;
+        if (!line.startsWith("-")) n += 1;
+      }
+      h.oldEnd = o;
+      h.newEnd = n;
+    }
+    if (!hunks.length) return raw;
+    const text = this.fileText?.[this.expandKey(file)];
+    const total = text?.lines?.length ?? null;
+    const out = [];
+    let needHeader = true;
+    const context = (n, delta) => {
+      if (needHeader) { out.push(`@@ -${n - delta} +${n} @@`); needHeader = false; }
+      out.push(` ${text.lines[n - 1] ?? ""}`);
+    };
+    for (let i = 0; i <= hunks.length; i++) {
+      const prev = hunks[i - 1];
+      const next = hunks[i];
+      const from = prev ? prev.newEnd : 1;
+      const to = next ? next.newStart - 1 : total;
+      const delta = prev ? prev.newEnd - prev.oldEnd : next.newStart - next.oldStart;
+      const size = to == null ? null : Math.max(0, to - from + 1);
+      if (size !== 0) {
+        const g = state?.[i] ?? { down: 0, up: 0 };
+        const down = prev ? Math.min(g.down, size ?? g.down) : 0;
+        const up = next ? Math.min(g.up, (size ?? 0) - down) : 0;
+        if (text?.lines && size != null && down + up >= size) {
+          for (let n = from; n <= to; n++) context(n, delta);
+        } else {
+          if (text?.lines) for (let n = from; n < from + down; n++) context(n, delta);
+          out.push(`${GAP}${i}|${size == null ? "" : size - down - up}|${prev ? 1 : 0}|${next ? 1 : 0}`);
+          needHeader = true;
+          if (text?.lines) for (let n = to - up + 1; n <= to; n++) context(n, delta);
+        }
+      }
+      if (next) {
+        if (needHeader) out.push(next.header);
+        needHeader = false;
+        out.push(...next.lines);
+      }
+    }
+    return out;
+  }
+
+  expandGap(file, gap, how, cx) {
+    const key = this.expandKey(file);
+    this.expand ??= {};
+    this.fileText ??= {};
+    const apply = () => {
+      const all = { ...(this.expand[key] ?? {}) };
+      const g = { down: 0, up: 0, ...(all[gap] ?? {}) };
+      if (how === "all") { g.down = 1e9; g.up = 1e9; } else g[how] += 20;
+      all[gap] = g;
+      this.expand[key] = all;
+      cx.notify();
+    };
+    if (this.fileText[key]?.lines) return apply();
+    if (this.fileText[key]?.loading) return;
+    this.fileText[key] = { loading: true };
+    cx.notify();
+    const pr = this.pr;
+    const path = file.filename.split("/").map(encodeURIComponent).join("/");
+    cx.spawn(async (cx) => {
+      const r = await exec("gh", ["api", "-H", "Accept: application/vnd.github.raw", `repos/${pr.repo}/contents/${path}?ref=${pr.headRefOid}`]).catch(() => null);
+      if (r?.code !== 0) { this.fileText[key] = { error: "Could not load the file" }; cx.notify(); return; }
+      this.fileText[key] = { lines: r.stdout.replace(/\n$/, "").split("\n") };
+      apply();
+    });
+  }
+
+  expander(t, file, line) {
+    const [gap, left, hasPrev, hasNext] = line.slice(GAP.length).split("|");
+    const hidden = left === "" ? null : Number(left);
+    const state = this.fileText?.[this.expandKey(file)];
+    const mono = settings().font_family;
+    const button = (id, icon, tip, how) => div().id(`expand-${file.filename}-${gap}-${id}`).px(8).py(2).rounded(4).cursor_pointer()
+      .text_color(t.muted).hover((st) => st.bg(t.hover).text_color(t.foreground)).tooltip(tip)
+      .on_click((_e, cx) => this.expandGap(file, Number(gap), how, cx))
+      .child(icon);
+    const small = hidden != null && hidden <= 20;
+    return h_flex().id(`gap-${file.filename}-${gap}`).w_full().my(2).px(6).gap(4).items_center().bg(t.raised).font_family(mono).text_size(11.5)
+      .when(small || (hidden == null && hasPrev === "1"), (el) => el.child(button("all", "↕", hidden == null ? "Show the rest of the file" : `Show ${hidden} more ${hidden === 1 ? "line" : "lines"}`, "all")))
+      .when(!small && hidden != null && hasPrev === "1", (el) => el.child(button("down", "↓", "Show 20 more lines below", "down")))
+      .when(!small && hidden != null && hasNext === "1", (el) => el.child(button("up", "↑", "Show 20 more lines above", "up")))
+      .child(div().flex_1().text_color(t.dim).child(state?.loading ? "Loading…" : state?.error ? state.error : hidden != null ? `${hidden} hidden ${hidden === 1 ? "line" : "lines"}` : ""));
+  }
+
   splitDiff(t, file) {
     const threads = file.threads ?? [];
     const placed = new Set();
-    const lines = file.patch.split("\n");
-    const shown = lines.slice(0, 600);
+    const lines = this.patchLines(file);
+    const shown = lines.slice(0, 600 + this.revealed(file));
     const mono = settings().font_family;
     const rows = [];
     const after = (spots) => {
@@ -648,6 +764,7 @@ export default class Reviews extends View {
       adds = [];
     };
     for (const line of shown) {
+      if (line.startsWith(GAP)) { flush(); rows.push(this.expander(t, file, line)); continue; }
       const hunk = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)/);
       if (hunk) {
         flush();
@@ -677,13 +794,14 @@ export default class Reviews extends View {
       .child(div().px(14).py(8).text_size(12).text_color(t.dim).child(file.status === "renamed" ? "Renamed, no changes." : "No diff to show (binary or too large). Open it on GitHub."))
       .children(threads.map((th) => this.thread(t, th)));
     if ((conf().reviewsDiffLayout ?? "split") === "split") return this.splitDiff(t, file);
-    const lines = file.patch.split("\n");
-    const shown = lines.slice(0, 600);
+    const lines = this.patchLines(file);
+    const shown = lines.slice(0, 600 + this.revealed(file));
     const mono = settings().font_family;
     let oldLine = 0;
     let newLine = 0;
     const rows = [];
     for (const line of shown) {
+      if (line.startsWith(GAP)) { rows.push(this.expander(t, file, line)); continue; }
       const hunk = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)/);
       let at = null;
       if (hunk) { oldLine = Number(hunk[1]); newLine = Number(hunk[2]); }
