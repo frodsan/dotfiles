@@ -424,7 +424,7 @@ async function forgetSettled(entry, force = false) {
 
 
 const PR_QUEUE = `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) {
-  id state isDraft mergeable mergeStateStatus reviewDecision isMergeQueueEnabled isInMergeQueue autoMergeRequest { enabledAt } baseRefName
+  id state isDraft mergeable mergeStateStatus reviewDecision isMergeQueueEnabled isInMergeQueue autoMergeRequest { enabledAt } baseRefName headRefOid
   repository { defaultBranchRef { name } }
   commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
 } } }`;
@@ -459,6 +459,7 @@ async function setAutoMerge(entry, on) {
       delete waiting[entry.id];
       setShared("pr.mergeWhenReady", waiting);
     }
+    clearQueueSnooze(entry.id);
     if (entry.pr?.autoMergeRequest) await gh(["pr", "merge", url, "--disable-auto"]);
   } else {
     const pr = await queueState(url, entry.cwd, entry.machine);
@@ -521,11 +522,11 @@ function clock(until) {
 }
 
 export function snoozed(id, now = Date.now()) {
-  return Boolean(map("focus.untilReview")[id]) || (map("focus.snoozed")[id] ?? 0) > now;
+  return Boolean(map("focus.untilReview")[id]) || Boolean(map("focus.untilQueue")[id]) || (map("focus.snoozed")[id] ?? 0) > now;
 }
 
 function snoozeLabel(id) {
-  return map("focus.untilReview")[id] ? "approved or commented" : snoozeHint(map("focus.snoozed")[id]);
+  return map("focus.untilReview")[id] ? "approved or commented" : map("focus.untilQueue")[id] ? "it leaves the merge queue" : snoozeHint(map("focus.snoozed")[id]);
 }
 
 export function hidden(id, now = Date.now()) {
@@ -567,6 +568,18 @@ function snooze(id, until) {
   else if (until) all[id] = until;
   setShared("focus.snoozed", all);
   setShared("focus.untilReview", review);
+  if (map("focus.untilQueue")[id]) setShared("focus.untilQueue", Object.fromEntries(Object.entries(map("focus.untilQueue")).filter(([key]) => key !== id)));
+}
+
+// Snoozes a session while its PR is in the merge queue. A time snooze you set stays as it is.
+function queueSnooze(id) {
+  if (snoozed(id)) return;
+  setShared("focus.untilQueue", { ...map("focus.untilQueue"), [id]: true });
+}
+
+function clearQueueSnooze(id) {
+  if (!map("focus.untilQueue")[id]) return;
+  setShared("focus.untilQueue", Object.fromEntries(Object.entries(map("focus.untilQueue")).filter(([key]) => key !== id)));
 }
 
 function wakeForYou(id) {
@@ -1129,7 +1142,7 @@ export default class Sessions extends View {
         const update = (change) => setShared("pr.mergeWhenReady", change ? { ...map("pr.mergeWhenReady"), [id]: { ...map("pr.mergeWhenReady")[id], ...change } } : Object.fromEntries(Object.entries(map("pr.mergeWhenReady")).filter(([key]) => key !== id)));
         try {
           const pr = await queueState(job.url, job.cwd, job.machine);
-          if (pr.state !== "OPEN") { update(null); continue; }
+          if (pr.state !== "OPEN") { update(null); clearQueueSnooze(id); continue; }
           if (pr.isInMergeQueue) {
             if (autoFixBusy(id) || space?.status === "blocked") {
               const out = await exec("gh", ["api", "graphql", "-f", "query=mutation($id: ID!) { dequeuePullRequest(input: { id: $id }) { mergeQueueEntry { id } } }", "-f", `id=${pr.id}`], { cwd: job.cwd, on: job.machine ?? undefined }).catch(() => null);
@@ -1139,25 +1152,27 @@ export default class Sessions extends View {
               }
               continue;
             }
-            if (job.state !== "queued") update({ state: "queued" });
+            if (job.state !== "queued") { update({ state: "queued" }); queueSnooze(id); }
             continue;
           }
           if (job.state === "queued" && (autoFixBusy(id) || space?.status === "blocked")) { update({ state: "waiting" }); continue; }
           if (job.state === "dropped") {
             const status = map("pr.autoFixStatus")[id];
             if (map("pr.autoFix")[id] && status?.state === "done" && status.at > (job.droppedAt ?? job.at)) update({ state: "waiting" });
+            else if (job.droppedHead && pr.headRefOid !== job.droppedHead) update({ state: "waiting" });
             else continue;
           }
           if (job.state === "queued") {
-            update({ state: "dropped", droppedAt: Date.now() });
-            autoNotify({ title: `Left the merge queue: ${space?.name ?? job.url}`, body: "Look at the PR. Turn Merge when ready off and on to queue it again.", level: "error", action: { name: "space.select", args: { id } } });
+            update({ state: "dropped", droppedAt: Date.now(), droppedHead: pr.headRefOid });
+            wakeForYou(id);
+            autoNotify({ title: `Left the merge queue: ${space?.name ?? job.url}`, body: "Look at the PR. Push a fix to queue it again, or turn Merge when ready off and on.", level: "error", action: { name: "space.select", args: { id } } });
             continue;
           }
           if (space?.status === "working" || space?.status === "blocked" || pr.stacked) continue;
           if (autoFixBusy(id)) continue;
           if (pr.isDraft || pr.mergeable !== "MERGEABLE" || pr.reviewDecision !== "APPROVED" || !["CLEAN", "UNSTABLE", "HAS_HOOKS"].includes(pr.mergeStateStatus)) continue;
           const r = await exec("gh", ["api", "graphql", "-f", "query=mutation($id: ID!) { enqueuePullRequest(input: { pullRequestId: $id }) { mergeQueueEntry { position } } }", "-f", `id=${pr.id}`], { cwd: job.cwd, on: job.machine ?? undefined });
-          if (r.code === 0) update({ state: "queued" });
+          if (r.code === 0) { update({ state: "queued" }); queueSnooze(id); }
         } catch {}
       }
       this.merging = false;
@@ -1476,7 +1491,7 @@ export default class Sessions extends View {
     this.adoptCreated(sp);
     if (machines().some((m) => m.layout !== "ready")) return;
     const ids = new Set(sp.map((s) => s.id));
-    for (const key of ["focus.starred", "focus.snoozed", "focus.untilReview", "focus.pinned", "sessions.membership", "sessions.noAutoSettle", "sessions.prOpenSeen", "pr.autoFix", "pr.autoFixStatus", "pr.autoFixOffer", "pr.mergeWhenReady", "pr.readyFor"]) {
+    for (const key of ["focus.starred", "focus.snoozed", "focus.untilReview", "focus.untilQueue", "focus.pinned", "sessions.membership", "sessions.noAutoSettle", "sessions.prOpenSeen", "pr.autoFix", "pr.autoFixStatus", "pr.autoFixOffer", "pr.mergeWhenReady", "pr.readyFor"]) {
       const value = map(key);
       const kept = Object.fromEntries(Object.entries(value).filter(([id]) => ids.has(id)));
       if (Object.keys(kept).length !== Object.keys(value).length) setShared(key, kept);
