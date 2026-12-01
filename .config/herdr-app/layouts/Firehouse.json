@@ -264,5 +264,5 @@
     12,
     16
   ],
-  "theme": "firehouse"
+  "theme": { "light": "firehouse-light", "dark": "firehouse" }
 }

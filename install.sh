@@ -21,6 +21,7 @@ FILES=(
   .config/herdr-app/keys.json
   .config/herdr-app/layouts/Firehouse.json
   .config/herdr-app/themes/firehouse.json
+  .config/herdr-app/themes/firehouse-light.json
   .config/nvim
   .gemrc
   .gitconfig

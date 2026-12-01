@@ -99,7 +99,7 @@ root row
     reviews-view block: reviews {view: true}
 ```
 
-Theme `themes/firehouse.json`. Shortcuts `keys.json`.
+Themes `themes/firehouse.json` for dark mode and `themes/firehouse-light.json` for light mode. The layout sets `"theme": { "light": "firehouse-light", "dark": "firehouse" }`, so Herdr follows the system appearance or `appearance` in settings.json. The mods use theme color names only, so both themes recolor them. Shortcuts `keys.json`.
 
 Mods:
 
