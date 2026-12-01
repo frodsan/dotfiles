@@ -1,8 +1,8 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { theme, shared, setShared, props, closeOverlay, exec } from "herdr";
+import { theme, shared, setShared, props, closeOverlay, exec, readTextFile, appHome, run } from "herdr";
 
-const DEFAULTS = { settledDays: 7, archivedDays: 7, branchPrefix: "", autoSettle: true, focusMute: false, focusWorking: true, tomorrowHour: 9, autoToasts: false, reviewsRefreshMinutes: 5, reviewsKeepDays: 1, reviewsDiffLayout: "split", quickModel: "haiku", quickEffort: "low" };
+const DEFAULTS = { settledDays: 7, archivedDays: 7, branchPrefix: "", autoSettle: true, focusMute: false, focusWorking: true, tomorrowHour: 9, mergeFromHour: 8, mergeToHour: 17, autoToasts: false, reviewsRefreshMinutes: 5, reviewsKeepDays: 1, reviewsDiffLayout: "split", quickModel: "haiku", quickEffort: "low" };
 const conf = () => ({ ...DEFAULTS, ...(shared("firehouse.settings") ?? {}) });
 const setConf = (change) => setShared("firehouse.settings", { ...(shared("firehouse.settings") ?? {}), ...change });
 const SETTLED_DAYS = [1, 3, 7];
@@ -56,6 +56,11 @@ const modelName = (id) => { const m = id.match(/claude-([a-z]+)-(\d+)-(\d+)/); r
 export default class Settings extends View {
   init(_props, cx) {
     this.rate = null;
+    this.version = null;
+    cx.spawn(async (cx) => {
+      this.version = (await readTextFile(`${appHome()}/firehouse/VERSION`).catch(() => null))?.trim() || null;
+      cx.notify();
+    });
     const load = async (cx) => {
       const r = await exec("gh", ["api", "rate_limit"]).catch(() => null);
       if (r?.code !== 0) return;
@@ -170,6 +175,9 @@ export default class Settings extends View {
         .child(group("Settling",
           row("Auto-settle", "Settle a session when its pull request merges or closes. You can still turn it off per session.", onOff("autoSettle")),
           row("Keep settled sessions for", "After that, Herdr deletes a settled session's worktree, with any uncommitted changes, and its Claude conversation. The branch always stays, with its commits.", this.spanControl("settledDays", days, choice, t))))
+        .child(group("Merge when ready",
+          row("Start queuing at", "Herdr adds approved, green pull requests to the merge queue only during these hours, in your local time. Outside them, they wait.", chips("mergeFromHour", [6, 7, 8, 9, 10].map((h) => [h, `${h}:00`]))),
+          row("Stop queuing at", "Pull requests already in the queue still merge after this time. Repos without a merge queue use GitHub auto-merge, which merges at any time.", chips("mergeToHour", [15, 16, 17, 18, 19, 20].map((h) => [h, `${h}:00`])))))
         .child(group("Focus mode",
           row("Mute sounds", "When on, blocked sessions you can see still make a sound.", onOff("focusMute")),
           row("Working group", "Shows the focus sessions where Claude is working in their own group.", onOff("focusWorking"))))
@@ -189,6 +197,11 @@ export default class Settings extends View {
             ? [["graphql", "GraphQL", "The pull request list, the pull request panel and auto-fix. When fewer than 500 are left, the list refreshes every 30 seconds, and below 100 every 2 minutes."], ["core", "REST", "Most other gh commands."], ["search", "Search", "The reviews list."]]
                 .map(([key, label, hint]) => this.rateRow(this.rate[key], label, hint, row, t))
             : [div().text_size(12).text_color(t.dim).child("Asking GitHub…")])))
-        .child(group("Claude usage", ...this.usageRows(t))));
+        .child(group("Claude usage", ...this.usageRows(t))))
+      .child(h_flex().flex_none().px(22).py(12).gap(8).items_center().border_t_1().border_color(t.border).text_size(12).text_color(t.dim)
+        .child(div().flex_1().child(this.version ? `Firehouse ${this.version}` : "Firehouse"))
+        .child(div().id("settings-whats-new").px(8).py(3).rounded(6).cursor_pointer().text_color(t.muted).hover((st) => st.bg(t.hover).text_color(t.foreground))
+          .on_click(() => { closeOverlay(props().overlay); run("sessions.whats-new"); })
+          .child("What's new")));
   }
 }

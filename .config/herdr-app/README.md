@@ -36,6 +36,19 @@ The Pull request panel (`⌥⌘P`) shows the session's checks and reviews, and h
 Paste this into Claude Code:
 
 ```
-Read ~/.config/herdr-app/AGENTS.md, then add this layout: https://github.com/frodsan/dotfiles/tree/master/.config/herdr-app
+Read ~/.config/herdr-app/AGENTS.md, then add this layout: https://github.com/frodsan/dotfiles/tree/master/.config/herdr-app, including its firehouse folder.
 Also copy https://github.com/frodsan/dotfiles/tree/master/.claude/skills/firehouse to ~/.claude/skills/firehouse.
 ```
+
+## Update
+
+Your version is at the bottom of Firehouse settings. [CHANGELOG.md](firehouse/CHANGELOG.md) lists what each version changed. To update, paste this into Claude Code:
+
+```
+Update my Firehouse setup from https://github.com/frodsan/dotfiles/tree/master/.config/herdr-app and https://github.com/frodsan/dotfiles/tree/master/.claude/skills/firehouse.
+Compare ~/.config/herdr-app/firehouse/VERSION with the VERSION on GitHub, and read the CHANGELOG.md entries in between.
+Replace my copies of the Firehouse mods, the Firehouse layout and themes, the firehouse folder and ~/.claude/skills/firehouse with the GitHub versions.
+Keep my settings.json, shared.json and my own changes to keys.json. Then tell me what changed.
+```
+
+The next time Herdr starts, Firehouse shows what changed since your last version.

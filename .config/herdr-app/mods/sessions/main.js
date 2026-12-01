@@ -1,8 +1,8 @@
 import { View, div, svg } from "gpui-kit";
 import { initBar, renderBar } from "./bar.js";
 import { PullRequestPanel, updateBranchCommand } from "./pr.js";
-import { conf, setConf, openSettings, quickFlags } from "./config.js";
-import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
+import { conf, setConf, openSettings, quickFlags, inMergeHours, mergeHoursLabel } from "./config.js";
+import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView } from "gpui-base";
 import { hc, keys, spaces, panes, machines, layout, run, exec, theme, shared, setShared, openOverlay, closeOverlay, props, nextCommand, playSound, readTextFile, writeTextFile, appHome, home, window, pickFolder, notify } from "herdr";
 
 const ICON = (name) => `mods/sessions/assets/${name}.svg`;
@@ -259,8 +259,11 @@ if [ "$WORKTREE" = 1 ] || [ "$WORKTREE" = 2 ]; then
     printf '\\033[2mChecking out %s…\\033[0m\\n' "$BRANCH"
     OUT=$(command wt switch "$BRANCH" --no-cd --format json -y 2>&1) || { printf '%s\\n' "$OUT"; exit 1; }
   fi
-  DIR=$(printf '%s\\n' "$OUT" | grep '^{' | tail -1 | jq -r .path)
+  JSON=$(printf '%s\\n' "$OUT" | grep '^{' | tail -1)
+  if command -v jq >/dev/null 2>&1; then DIR=$(printf '%s' "$JSON" | jq -r '.path // empty'); else DIR=$(printf '%s' "$JSON" | sed -n 's/.*"path" *: *"\\([^"]*\\)".*/\\1/p'); fi
+  if [ -z "$DIR" ] || [ ! -d "$DIR" ]; then printf 'Could not find the new worktree folder. wt said:\\n%s\\n' "$OUT"; exit 1; fi
   cd "$DIR" || exit 1
+  printf "%s" "$DIR" > "$MESSAGE_FILE.dir"
 fi
 TEXT=$(cat "$MESSAGE_FILE" 2>/dev/null)
 rm -f "$MESSAGE_FILE"
@@ -347,7 +350,7 @@ async function spinOff(req) {
   await writeTextFile(messagePath, brief, null);
   const previous = spaces().find((sp) => sp.active)?.id ?? null;
   const focus = Boolean(shared("focus.on")) || Boolean(source && map("focus.starred")[source.id]);
-  setShared("sessions.pending", [...(shared("sessions.pending") ?? []), { name, section: source ? (map("sessions.membership")[source.id] ?? null) : null, focus, at: Date.now() }]);
+  setShared("sessions.pending", [...(shared("sessions.pending") ?? []), { name, section: source ? (map("sessions.membership")[source.id] ?? null) : null, focus, where: `${messagePath}.dir`, at: Date.now() }]);
   run("space.new", { name, folder: root, machine: source?.machine ?? "", argv: ["env", `HERDR_BASE=${stack}`, "sh", scriptPath, root, branch, messagePath, "1", "--permission-mode", req.mode || "auto", "--append-system-prompt", note] });
   if (previous) run("space.select", { id: previous });
   autoNotify({ title: `Spun off “${name}”`, body: stack ? `${branch}, stacked on ${stack}` : branch, level: "success", timeout: 5000 });
@@ -506,6 +509,8 @@ function claudePane(s, ps) {
 }
 
 function place(s, ps) {
+  const saved = map("sessions.repoOf")[s.id];
+  if (saved) return saved;
   const tabs = new Set((s.tabs ?? []).map((t) => t.id));
   return ps.find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder || home();
 }
@@ -662,6 +667,22 @@ const sidebarHidden = () => {
 
 const openWelcome = () => openOverlay({ mod: "sessions", kind: "dialog", width: 620, height: 700, props: { welcome: true } });
 
+// Firehouse version and changelog. install.sh links ~/.config/herdr-app/firehouse to the repo, so git pull updates them.
+const FIREHOUSE_DIR = () => `${appHome()}/firehouse`;
+function newerVersion(a, b) {
+  const pa = String(a).split(".").map(Number);
+  const pb = String(b).split(".").map(Number);
+  for (let i = 0; i < 3; i++) if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) > (pb[i] ?? 0);
+  return false;
+}
+async function readFirehouse() {
+  const version = (await readTextFile(`${FIREHOUSE_DIR()}/VERSION`).catch(() => null))?.trim() || null;
+  const changelog = await readTextFile(`${FIREHOUSE_DIR()}/CHANGELOG.md`).catch(() => null);
+  return { version, changelog };
+}
+// since: show the entries newer than this version, or all of them when null.
+const openWhatsNew = (since = null) => openOverlay({ mod: "sessions", kind: "dialog", width: 560, height: 520, props: { whatsNew: { since } } });
+
 export default class Sessions extends View {
   init(_props, cx) {
     if (props()?.bar) {
@@ -678,6 +699,7 @@ export default class Sessions extends View {
     if (props()?.composer) return this.initComposer(cx);
     if (props()?.menu?.snoozeOnly) return this.initSnooze(cx);
     if (props()?.welcome) return this.initWelcome(cx);
+    if (props()?.whatsNew) return this.initWhatsNew(cx);
     if (props()?.menu) {
       const entry = props().menu.entry;
       if (entry?.branch && !entry.pr?.baseRefName && entry.cwd) cx.spawn(async (cx) => {
@@ -708,6 +730,15 @@ export default class Sessions extends View {
       cx.notify();
     });
     if (!shared("sessions.welcomed")) cx.timer.after(1500, () => { setShared("sessions.welcomed", true); openWelcome(); });
+    // After an update, show what changed since the version this person last saw. A new install sees the welcome instead.
+    cx.spawn(async () => {
+      const { version } = await readFirehouse();
+      if (!version) return;
+      const seen = shared("firehouse.seenVersion");
+      if (seen === version) return;
+      setShared("firehouse.seenVersion", version);
+      if (seen && newerVersion(version, seen)) cx.timer.after(1500, () => openWhatsNew(seen));
+    });
     this.refreshGit(cx);
     cx.timer.every(2000, (cx) => {
       if (conf().focusMute !== this.focusMute) { this.focusMute = conf().focusMute; syncSounds(); }
@@ -716,6 +747,7 @@ export default class Sessions extends View {
       this.runRequests(cx);
       this.kickAutoFix(cx);
       this.runSpinoffs(cx);
+      this.readWorktreePaths(cx);
     });
     cx.timer.every(PR_FRESH_MS, (cx) => this.refreshPullRequests(cx));
     cx.timer.every(REVIEW_CHECK_MS, (cx) => { this.checkReviews(cx); this.checkNeeded(cx); });
@@ -1072,6 +1104,7 @@ export default class Sessions extends View {
     if (command === "dev") return this.openDev(cx);
     if (command === "settings") return openSettings();
     if (command === "welcome") return openWelcome();
+    if (command === "whats-new") return openWhatsNew();
     if (command === "shortcuts") return openOverlay({ mod: "shortcuts", kind: "dialog", width: 880, height: 420 });
     const s = this.active();
     if (command === "next" || command === "prev") {
@@ -1211,6 +1244,7 @@ export default class Sessions extends View {
           if (space?.status === "working" || space?.status === "blocked" || pr.stacked) continue;
           if (autoFixBusy(id)) continue;
           if (pr.isDraft || pr.mergeable !== "MERGEABLE" || pr.reviewDecision !== "APPROVED" || !["CLEAN", "UNSTABLE", "HAS_HOOKS"].includes(pr.mergeStateStatus)) continue;
+          if (!inMergeHours()) continue;
           const r = await exec("gh", ["api", "graphql", "-f", "query=mutation($id: ID!) { enqueuePullRequest(input: { pullRequestId: $id }) { mergeQueueEntry { position } } }", "-f", `id=${pr.id}`], { cwd: job.cwd, on: job.machine ?? undefined });
           if (r.code === 0) { update({ state: "queued" }); queueSnooze(id); }
         } catch {}
@@ -1275,6 +1309,31 @@ export default class Sessions extends View {
     if (offer) all[id] = offer;
     else delete all[id];
     setShared("pr.autoFixOffer", all);
+  }
+
+  // The start script writes the new worktree folder to <message file>.dir. Saving it in sessions.repoOf
+  // makes where() use it, so the sidebar shows the worktree even when Herdr reports the pane's folder late or never.
+  readWorktreePaths(cx) {
+    const waiting = Object.entries(map("sessions.whereFile"));
+    if (!waiting.length || this.readingPaths) return;
+    this.readingPaths = true;
+    cx.spawn(async (cx) => {
+      try {
+        for (const [id, w] of waiting) {
+          const drop = () => setShared("sessions.whereFile", Object.fromEntries(Object.entries(map("sessions.whereFile")).filter(([key]) => key !== id)));
+          if (Date.now() - w.at > 10 * 60000) { drop(); continue; }
+          const r = await exec("cat", [w.file], { on: w.machine ?? undefined }).catch(() => null);
+          const path = r?.code === 0 ? r.stdout.trim() : "";
+          if (!path) continue;
+          setShared("sessions.repoOf", { ...map("sessions.repoOf"), [id]: path });
+          drop();
+          exec("rm", ["-f", w.file], { on: w.machine ?? undefined }).catch(() => null);
+          cx.notify();
+        }
+      } finally {
+        this.readingPaths = false;
+      }
+    });
   }
 
   // Starts the first round of a session that just turned auto-fix on, once Claude is idle.
@@ -1573,6 +1632,7 @@ export default class Sessions extends View {
       if (p.section) moveTo(space.id, p.section);
       if (p.focus && !p.dev) star(space.id, true);
       if (p.claude) setShared("sessions.claude", { ...map("sessions.claude"), [space.id]: p.claude });
+      if (p.where) setShared("sessions.whereFile", { ...map("sessions.whereFile"), [space.id]: { file: p.where, machine: space.machine ?? null, at: Date.now() } });
       return false;
     });
     if (left.length !== pending.length) setShared("sessions.pending", left);
@@ -1582,7 +1642,7 @@ export default class Sessions extends View {
     this.adoptCreated(sp);
     if (machines().some((m) => m.layout !== "ready")) return;
     const ids = new Set(sp.map((s) => s.id));
-    for (const key of ["focus.starred", "focus.snoozed", "focus.untilReview", "focus.untilQueue", "focus.untilNeeded", "focus.pinned", "sessions.membership", "sessions.noAutoSettle", "sessions.prOpenSeen", "pr.autoFix", "pr.autoFixStatus", "pr.autoFixOffer", "pr.mergeWhenReady", "pr.readyFor"]) {
+    for (const key of ["focus.starred", "focus.snoozed", "focus.untilReview", "focus.untilQueue", "focus.untilNeeded", "focus.pinned", "sessions.membership", "sessions.repoOf", "sessions.whereFile", "sessions.noAutoSettle", "sessions.prOpenSeen", "pr.autoFix", "pr.autoFixStatus", "pr.autoFixOffer", "pr.mergeWhenReady", "pr.readyFor"]) {
       const value = map(key);
       const kept = Object.fromEntries(Object.entries(value).filter(([id]) => ids.has(id)));
       if (Object.keys(kept).length !== Object.keys(value).length) setShared(key, kept);
@@ -1856,6 +1916,7 @@ export default class Sessions extends View {
     if (props()?.header) return this.renderHeader();
     if (props()?.composer) return this.renderComposer();
     if (props()?.welcome) return this.renderWelcome();
+    if (props()?.whatsNew) return this.renderWhatsNew();
     if (props()?.menu) return this.renderMenu();
     const t = theme();
     const sp = spaces().filter((s) => !isSideSpace(s));
@@ -1968,7 +2029,7 @@ export default class Sessions extends View {
     const waiting = mergeWaiting(s.id);
     const merge = pr?.state === "OPEN" && (Boolean(pr.autoMergeRequest) || Boolean(waiting));
     if (!fix && !merge) return null;
-    const mergeLook = waiting?.state === "queued" ? [t.done, "In the merge queue"] : waiting?.state === "dropped" ? [t.blocked, "It left the merge queue. Turn Merge when ready off and on to queue it again"] : [t.dim, waiting && autoFixBusy(s.id) ? "Merge when ready: waiting for auto-fix to finish" : waiting ? "Merge when ready: Herdr adds it to the merge queue once it is approved, green and auto-fix is done" : "Auto-merge is on: GitHub merges this PR when it is ready"];
+    const mergeLook = waiting?.state === "queued" ? [t.done, "In the merge queue"] : waiting?.state === "dropped" ? [t.blocked, "It left the merge queue. Turn Merge when ready off and on to queue it again"] : [t.dim, waiting && autoFixBusy(s.id) ? "Merge when ready: waiting for auto-fix to finish" : waiting ? `Merge when ready: Herdr adds it to the merge queue once it is approved, green and auto-fix is done, from ${mergeHoursLabel()}` : "Auto-merge is on: GitHub merges this PR when it is ready"];
     return h_flex().flex_none().gap(4).items_center()
       .when(Boolean(fix), (el) => el.child(div().id(`autofix-${s.id}`).flex_none().text_color(fix.color).tooltip(fix.tip).child(svg(ICON("wrench")).size(11))))
       .when(merge, (el) => el.child(div().id(`automerge-${s.id}`).flex_none().text_color(mergeLook[0]).tooltip(mergeLook[1]).child(svg(ICON("git-merge-queue")).size(11))));
@@ -2111,7 +2172,7 @@ export default class Sessions extends View {
         const title = await exec("gh", ["pr", "view", url, "--json", "title", "--jq", ".title"], { cwd: folder }).catch(() => null);
         const name = sessionName(title?.code === 0 && title.stdout.trim() ? title.stdout.trim() : `#${url.split("/").pop()}`);
         const mode = localStorage.getItem("composer.mode") || "auto";
-        setShared("sessions.pending", [...(shared("sessions.pending") ?? []), { name, section: null, focus: true, at: Date.now() }]);
+        setShared("sessions.pending", [...(shared("sessions.pending") ?? []), { name, section: null, focus: true, where: `${messagePath}.dir`, at: Date.now() }]);
         run("space.new", { name, folder, machine: machine ?? "", argv: ["sh", scriptPath, folder, url, messagePath, "2", "--permission-mode", mode] });
       } catch (e) {
         notify({ title: "Could not check out the pull request", body: e.message, level: "error" });
@@ -2161,7 +2222,7 @@ export default class Sessions extends View {
         const prefix = conf().branchPrefix;
         const branch = choice.pr ? choice.pr : choice.worktree ? `${prefix}${await branchSlug(text, folder)}-${Math.random().toString(16).slice(2, 6)}` : "";
         const flags = [...(choice.model ? ["--model", choice.model] : []), ...(choice.effort ? ["--effort", choice.effort] : []), "--permission-mode", choice.mode, ...(choice.where === "main" ? ["--append-system-prompt", mainCheckoutNote(base(folder))] : [])];
-        setShared("sessions.pending", [...(shared("sessions.pending") ?? []), { name, section: choice.section, focus: choice.focus || Boolean(shared("focus.on")), at: Date.now() }]);
+        setShared("sessions.pending", [...(shared("sessions.pending") ?? []), { name, section: choice.section, focus: choice.focus || Boolean(shared("focus.on")), where: `${messagePath}.dir`, at: Date.now() }]);
         run("space.new", { name, folder, machine: machine ?? "", argv: ["sh", scriptPath, folder, branch, messagePath, choice.pr ? "2" : choice.worktree ? "1" : "0", ...flags] });
         if (background) {
           if (previous) run("space.select", { id: previous });
@@ -2274,6 +2335,35 @@ export default class Sessions extends View {
       this.checks.skills = results.every(Boolean);
       cx.notify();
     });
+  }
+
+  initWhatsNew(cx) {
+    this.whatsNew = null;
+    cx.spawn(async (cx) => {
+      const { version, changelog } = await readFirehouse();
+      const since = props().whatsNew.since;
+      const sections = (changelog ?? "").split(/^(?=## )/m).filter((part) => part.startsWith("## "));
+      const shown = sections.filter((part) => !since || newerVersion(part.slice(3).split(" ")[0], since));
+      this.whatsNew = { version, text: shown.join("\n").trim() };
+      cx.notify();
+    });
+  }
+
+  renderWhatsNew() {
+    const t = theme();
+    const close = () => closeOverlay(props().overlay);
+    const since = props().whatsNew.since;
+    const w = this.whatsNew;
+    return v_flex().id("sessions-whats-new").size_full().min_h(0).bg(t.popover).text_color(t.foreground)
+      .on_key_down((e, cx) => { if (e.key === "escape") { close(); cx.stop_propagation(); } })
+      .child(v_flex().flex_none().px(22).pt(22).pb(12).gap(4)
+        .child(div().text_size(16).font_semibold().child(since ? `Firehouse updated to ${w?.version ?? "…"}` : `What's new in Firehouse`))
+        .child(div().text_size(12.5).text_color(t.muted).child(since ? `Changes since ${since}.` : `You have ${w?.version ?? "…"}.`)))
+      .child(v_flex().id("whats-new-body").flex_1().min_h(0).px(22).pb(16).overflow_y_scrollbar().text_size(12.5)
+        .child(!w ? div().text_color(t.dim).child("Loading…") : w.text ? TextView.markdown("whats-new-text", w.text).selectable(true) : div().text_color(t.dim).child("No changelog found. Run install.sh --links.")))
+      .child(h_flex().flex_none().px(22).py(14).border_t_1().border_color(t.border).items_center()
+        .child(div().flex_1())
+        .child(div().id("whats-new-done").px(14).py(5).rounded(7).text_size(12.5).bg(t.solid).text_color(t.solid_foreground).cursor_pointer().hover((st) => st.opacity(0.88)).on_click(close).child("Done")));
   }
 
   renderWelcome() {

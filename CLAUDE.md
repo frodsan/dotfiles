@@ -21,6 +21,14 @@ This repo is public. Everything in it, including commit messages, is published.
 
 After you change a file in `.config/herdr-app/mods`, and after a pull that changes one, run `./install.sh --sync`. It copies the mods into `~/.config/herdr-app/mods`, and Herdr reloads them. Edit the mods only in the repo, because the sync overwrites the copies.
 
+## Version Firehouse
+
+Firehouse is the Herdr setup in `.config/herdr-app` and the skills in `.claude/skills/firehouse`. Its version is in `.config/herdr-app/firehouse/VERSION`, and its changes are in `CHANGELOG.md` next to it. Herdr shows a "What's new" dialog when the version goes up.
+
+- When a commit changes what a Firehouse user sees or does, bump the version in the same commit. Raise the minor number for a feature and the patch number for a fix. Internal changes, like refactors or RECIPE edits, need no bump.
+- Add an entry at the top of `CHANGELOG.md`: `## <version> · <date>`, then one short line for each change, written for the user. Start a fix with "Fix:".
+- Changes since the last bump can share one entry. Bump the version once per push, not once per commit.
+
 ## Commit
 
 Commit straight to master. Do not create branches.

@@ -9,6 +9,8 @@ const base = (path) => (path ?? "").replace(/\/+$/, "").split("/").pop() || "~";
 const DAY_MS = 24 * 60 * 60000;
 const GAP = "\u0001gap:";
 const refreshMs = () => (conf().reviewsRefreshMinutes ?? 5) * 60000;
+// Same rule as the sessions mod: merge when ready queues pull requests only within the Firehouse merge hours.
+const inMergeHours = () => { const h = new Date().getHours(); return h >= (conf().mergeFromHour ?? 8) && h < (conf().mergeToHour ?? 17); };
 
 const REVIEWS_QUERY = `query {
   search(query: "is:pr is:open archived:false user-review-requested:@me sort:updated-desc", type: ISSUE, first: 50) {
@@ -104,6 +106,7 @@ function watchStatus(entry) {
   if (s.reviewDecision === "REVIEW_REQUIRED") return "Needs another approval";
   if (s.checks === "PENDING" || s.checks === "EXPECTED") return "CI running";
   if (s.isDraft) return "Draft";
+  if (entry.merge === "queue" && !inMergeHours()) return `Ready, queues at ${conf().mergeFromHour ?? 8}:00`;
   return "Ready to merge";
 }
 
@@ -300,7 +303,7 @@ export default class Reviews extends View {
             else if (job === "queued") {
               change.job = "dropped";
               notify({ title: `Left the merge queue: ${name}`, body: "Look at the PR. Turn Merge when ready off and on to queue it again.", level: "error" });
-            } else if (job === "waiting" && !s.isDraft && s.mergeable === "MERGEABLE" && s.reviewDecision === "APPROVED" && ["CLEAN", "UNSTABLE", "HAS_HOOKS"].includes(s.mergeStateStatus)) {
+            } else if (job === "waiting" && inMergeHours() && !s.isDraft && s.mergeable === "MERGEABLE" && s.reviewDecision === "APPROVED" && ["CLEAN", "UNSTABLE", "HAS_HOOKS"].includes(s.mergeStateStatus)) {
               const r = await gh(["api", "graphql", "-f", "query=mutation($id: ID!) { enqueuePullRequest(input: { pullRequestId: $id }) { mergeQueueEntry { position } } }", "-f", `id=${s.id}`]);
               if (r.code === 0) change.job = "queued";
             }
@@ -437,7 +440,10 @@ export default class Reviews extends View {
     const refreshing = isRefreshing();
     const settled = settledReviews();
     const live = items().filter((pr) => !settled[pr.url]);
-    const waiting = live.filter((pr) => !isSnoozed(pr));
+    const open = live.filter((pr) => !isSnoozed(pr));
+    // Drafts sit in their own folded group, so the main list and its count show only pull requests ready for review.
+    const waiting = open.filter((pr) => !pr.isDraft);
+    const drafts = open.filter((pr) => pr.isDraft);
     const sleeping = live.filter(isSnoozed).sort((a, b) => snoozedUntil(a) - snoozedUntil(b));
     const done = Object.values(settled).filter((e) => !watchEntry(e.pr.url) && Date.now() - e.at < settledMs()).sort((a, b) => b.at - a.at);
     const following = Object.values(watched()).filter((e) => !e.remove && !live.some((pr) => pr.url === e.pr.url)).sort((a, b) => a.at - b.at);
@@ -492,6 +498,7 @@ export default class Reviews extends View {
         .when(Boolean(data) && waiting.length === 0, (el) => el.child(div().px(8).py(8).text_size(12.5).text_color(t.dim).child("No reviews waiting for you.")))
         .children(this.repoGroups(waiting, row, t))
         .children(this.folded("watching", "mods/workspace-chrome/pin.svg", "Watching", following.map(watchRow), t, true))
+        .children(this.folded("drafts", ICON("pr-draft"), "Drafts", drafts.map((pr) => row(pr)), t))
         .children(this.folded("snoozed", ICON("clock"), "Snoozed", sleeping.map((pr) => row(pr)), t))
         .children(this.folded("settled", SICON("check"), "Recently reviewed", done.map(settledRow), t)));
   }
