@@ -522,11 +522,14 @@ function clock(until) {
 }
 
 export function snoozed(id, now = Date.now()) {
-  return Boolean(map("focus.untilReview")[id]) || Boolean(map("focus.untilQueue")[id]) || (map("focus.snoozed")[id] ?? 0) > now;
+  return Boolean(map("focus.untilReview")[id]) || Boolean(map("focus.untilQueue")[id]) || Boolean(map("focus.untilNeeded")[id]) || (map("focus.snoozed")[id] ?? 0) > now;
 }
 
+// The word before snoozeLabel: "while queued" for the merge queue snooze, "until ..." for the rest.
+const snoozeWord = (id) => (map("focus.untilQueue")[id] ? "while" : "until");
+
 function snoozeLabel(id) {
-  return map("focus.untilReview")[id] ? "reviewed" : map("focus.untilQueue")[id] ? "it leaves the merge queue" : snoozeHint(map("focus.snoozed")[id]);
+  return map("focus.untilReview")[id] ? "reviewed" : map("focus.untilQueue")[id] ? "queued" : map("focus.untilNeeded")[id] ? "you need me" : snoozeHint(map("focus.snoozed")[id]);
 }
 
 export function hidden(id, now = Date.now()) {
@@ -564,10 +567,14 @@ function snooze(id, until) {
   const review = { ...map("focus.untilReview") };
   delete all[id];
   delete review[id];
+  const needed = { ...map("focus.untilNeeded") };
+  delete needed[id];
   if (until === "review") review[id] = { baseline: null, at: Date.now() };
+  else if (until === "needed") needed[id] = { baseline: null, at: Date.now() };
   else if (until) all[id] = until;
   setShared("focus.snoozed", all);
   setShared("focus.untilReview", review);
+  setShared("focus.untilNeeded", needed);
   if (map("focus.untilQueue")[id]) setShared("focus.untilQueue", Object.fromEntries(Object.entries(map("focus.untilQueue")).filter(([key]) => key !== id)));
 }
 
@@ -701,7 +708,7 @@ export default class Sessions extends View {
       this.runSpinoffs(cx);
     });
     cx.timer.every(PR_FRESH_MS, (cx) => this.refreshPullRequests(cx));
-    cx.timer.every(REVIEW_CHECK_MS, (cx) => this.checkReviews(cx));
+    cx.timer.every(REVIEW_CHECK_MS, (cx) => { this.checkReviews(cx); this.checkNeeded(cx); });
     cx.timer.every(AUTO_FIX_MS, (cx) => { this.runAutoFix(cx); this.runMergeWhenReady(cx); });
     cx.timer.every(5000, (cx) => this.readAutoFixStatus(cx));
     cx.timer.after(20000, (cx) => this.purgeSettled(cx));
@@ -1164,6 +1171,15 @@ export default class Sessions extends View {
           }
           if (job.state === "queued") {
             update({ state: "dropped", droppedAt: Date.now(), droppedHead: pr.headRefOid });
+            // Auto-fix sees conflicts and failing checks on the PR's own commit, so it can fix those and
+            // the session stays snoozed. It cannot see merge group checks, so any other drop needs you.
+            const fix = map("pr.autoFix")[id];
+            const fixable = fix && !fix.paused && (pr.mergeable === "CONFLICTING" || pr.checks === "FAILURE" || pr.checks === "ERROR");
+            if (fixable) {
+              if (map("focus.untilQueue")[id]) snooze(id, "needed");
+              autoNotify({ title: `Left the merge queue: ${space?.name ?? job.url}`, body: `${pr.mergeable === "CONFLICTING" ? "It has conflicts" : "A check failed"}. Auto-fix works on it, and Herdr queues it again after the fix.`, level: "info", action: { name: "space.select", args: { id } } });
+              continue;
+            }
             wakeForYou(id);
             autoNotify({ title: `Left the merge queue: ${space?.name ?? job.url}`, body: "Look at the PR. Push a fix to queue it again, or turn Merge when ready off and on.", level: "error", action: { name: "space.select", args: { id } } });
             continue;
@@ -1334,6 +1350,57 @@ export default class Sessions extends View {
     run("tab.new", { space: space.id, folder: place(space, ps), argv: id ? [CLAUDE, "--resume", id] : [CLAUDE], task: text });
   }
 
+  // Wakes an "Until you need me" snooze when a person asks for changes or writes a PR comment, when the
+  // PR closes, when a person approves and nothing will merge it, or, without auto-fix, when a person leaves a review. Bots, your own comments and
+  // review threads that auto-fix handles do not wake it. Auto-fix needs_you and queue drops that auto-fix
+  // cannot fix wake every snooze through wakeForYou.
+  checkNeeded(cx) {
+    const ids = Object.keys(map("focus.untilNeeded"));
+    if (!ids.length || this.checkingNeeded) return;
+    this.checkingNeeded = true;
+    cx.spawn(async (cx) => {
+      try {
+        const ps = panes();
+        for (const id of ids) {
+          const space = spaces().find((sp) => sp.id === id);
+          const row = space ? this.info(space, ps) : null;
+          const [, owner, name, number] = row?.pr?.url?.match(PR_LINK) ?? [];
+          if (!number) continue;
+          const query = `query { viewer { login } repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { pullRequest(number: ${number}) {
+            state autoMergeRequest { enabledAt } reviews(last: 100) { nodes { state author { __typename login } } } comments(last: 100) { nodes { author { __typename login } } } } } }`;
+          const r = await exec("gh", ["api", "graphql", "-f", `query=${query}`], { cwd: row.g?.top, on: row.g?.on }).catch(() => null);
+          if (r?.code !== 0) continue;
+          const data = JSON.parse(r.stdout).data;
+          const pr = data?.repository?.pullRequest;
+          if (!pr) continue;
+          const me = data.viewer?.login;
+          const person = (a) => a && a.__typename !== "Bot" && a.login !== me;
+          const reviews = (pr.reviews?.nodes ?? []).filter((v) => person(v.author));
+          const counts = {
+            changes: reviews.filter((v) => v.state === "CHANGES_REQUESTED").length,
+            approvals: reviews.filter((v) => v.state === "APPROVED").length,
+            reviews: reviews.filter((v) => v.state === "COMMENTED").length,
+            comments: (pr.comments?.nodes ?? []).filter((c) => person(c.author)).length,
+          };
+          const entry = map("focus.untilNeeded")[id];
+          if (!entry) continue;
+          if (!entry.baseline) { setShared("focus.untilNeeded", { ...map("focus.untilNeeded"), [id]: { ...entry, baseline: counts } }); continue; }
+          const more = (key) => counts[key] > (entry.baseline[key] ?? 0);
+          const reason = pr.state === "CLOSED" ? "closed" : more("changes") ? "changes requested" : more("comments") ? "new comment"
+            : more("approvals") && !mergeWaiting(id) && !pr.autoMergeRequest ? "approved"
+            : more("reviews") && !map("pr.autoFix")[id] ? "new review" : null;
+          if (!reason) continue;
+          snooze(id, null);
+          if (shared("focus.on") && !space?.active) playSound("blocked");
+          autoNotify({ title: `${row.name}: ${reason}`, body: "Back in focus.", level: "info", action: { name: "space.select", args: { id } } });
+        }
+      } finally {
+        this.checkingNeeded = false;
+        cx.notify();
+      }
+    });
+  }
+
   checkReviews(cx) {
     const waiting = map("focus.untilReview");
     const ids = Object.keys(waiting);
@@ -1491,7 +1558,7 @@ export default class Sessions extends View {
     this.adoptCreated(sp);
     if (machines().some((m) => m.layout !== "ready")) return;
     const ids = new Set(sp.map((s) => s.id));
-    for (const key of ["focus.starred", "focus.snoozed", "focus.untilReview", "focus.untilQueue", "focus.pinned", "sessions.membership", "sessions.noAutoSettle", "sessions.prOpenSeen", "pr.autoFix", "pr.autoFixStatus", "pr.autoFixOffer", "pr.mergeWhenReady", "pr.readyFor"]) {
+    for (const key of ["focus.starred", "focus.snoozed", "focus.untilReview", "focus.untilQueue", "focus.untilNeeded", "focus.pinned", "sessions.membership", "sessions.noAutoSettle", "sessions.prOpenSeen", "pr.autoFix", "pr.autoFixStatus", "pr.autoFixOffer", "pr.mergeWhenReady", "pr.readyFor"]) {
       const value = map(key);
       const kept = Object.fromEntries(Object.entries(value).filter(([id]) => ids.has(id)));
       if (Object.keys(kept).length !== Object.keys(value).length) setShared(key, kept);
@@ -1899,7 +1966,7 @@ export default class Sessions extends View {
       .child(svg(ICON("clock")).size(12).flex_none().text_color(t.dim))
       .child(v_flex().flex_1().min_w(0)
         .child(div().truncate().text_size(12.5).text_color(t.muted).child(r.name))
-        .child(div().truncate().text_size(11).text_color(t.dim).child(`${r.pr ? `#${r.pr.number} · ` : ""}${base(JSON.parse(r.folderKey)[1])} · until ${snoozeLabel(r.s.id)}`)))
+        .child(div().truncate().text_size(11).text_color(t.dim).child(`${r.pr ? `#${r.pr.number} · ` : ""}${base(JSON.parse(r.folderKey)[1])} · ${snoozeWord(r.s.id)} ${snoozeLabel(r.s.id)}`)))
       .map((el) => { const markers = this.autoMarkers(r.s, r.pr, t); return markers ? el.child(markers) : el; })
       .child(div().id(`snoozed-change-${r.s.id}`).flex_none().p(3).rounded(4).text_color(t.dim).tooltip("Change the time or unsnooze")
         .hover((st) => st.bg(t.raised).text_color(t.foreground))
@@ -2257,7 +2324,7 @@ export default class Sessions extends View {
       const custom = this.snoozeInput ? parseSnooze(this.snoozeInput.value()) : null;
       return v_flex().id("sessions-snooze").w_full().p(5).bg(t.popover)
         .children(SNOOZE.map(([key, text, until]) => option(key, typeof text === "function" ? text() : text, until(), () => { close(); snooze(id, until()); })))
-        .when(Boolean(p.menu.prOpen) && !store, (el) => el.child(option("review", "Until reviewed", null, () => { close(); snooze(id, "review"); })))
+        .when(Boolean(p.menu.prOpen) && !store, (el) => el.child(option("needed", "Until you need me", null, () => { close(); snooze(id, "needed"); })))
         .child(line())
         .when(!this.customOpen, (el) => el.child(option("custom", "Custom…", null, (cx) => { this.customOpen = true; this.snoozeInput.focus(); cx.timer.after(40, () => this.snoozeInput.focus()); cx.notify(); })))
         .when(Boolean(this.customOpen), (el) => el.child(v_flex().px(6).pt(2).pb(4).gap(5)
@@ -2279,7 +2346,7 @@ export default class Sessions extends View {
       .when(id !== shared("sessions.dev"), (el) => el.child(item("focus", starred ? "Remove from focus mode" : "Add to focus mode", () => star(id, !starred), ICON(starred ? "bulb-fill" : "bulb"))))
       .child(item("settle", "Settle", () => request({ kind: "settle", entry: p.menu.entry }), ICON("check")))
       .when(starred, (el) => el.child(line()))
-      .when(starred, (el) => el.child(item("snooze", isSnoozed ? `Snoozed until ${snoozeLabel(id)}…` : "Snooze…", () => openOverlay({ mod: "sessions", kind: "popup", width: 280, height: 300, props: { menu: { id, snoozeOnly: true, prOpen: open } } }), ICON("clock"))))
+      .when(starred, (el) => el.child(item("snooze", isSnoozed ? `Snoozed ${snoozeWord(id)} ${snoozeLabel(id)}…` : "Snooze…", () => openOverlay({ mod: "sessions", kind: "popup", width: 280, height: 300, props: { menu: { id, snoozeOnly: true, prOpen: open } } }), ICON("clock"))))
       .when(starred, (el) => el.child(item("pin", pinned(id) ? "Unpin" : "Pin", () => setPinned(id, !pinned(id)), `mods/workspace-chrome/${pinned(id) ? "pin-off" : "pin"}.svg`)))
       .when(Boolean(updateFrom), (el) => el.child(line()).child(item("update-base", "Update branch", () => {
         const space = spaces().find((s) => s.id === id);
