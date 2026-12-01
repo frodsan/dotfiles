@@ -612,6 +612,16 @@ async function setSounds(enabled) {
   await writeTextFile(path, `${JSON.stringify(settings, null, 2)}\n`, text);
 }
 
+// "dark", "light", or "system", which removes the key so Herdr follows macOS. Herdr reloads settings.json live.
+async function setAppearance(value) {
+  const path = `${appHome()}/settings.json`;
+  const text = await readTextFile(path);
+  const settings = text ? JSON.parse(text) : {};
+  if (value === "system") delete settings.appearance;
+  else settings.appearance = value;
+  await writeTextFile(path, `${JSON.stringify(settings, null, 2)}\n`, text);
+}
+
 async function syncSounds() {
   const before = shared("focus.soundsBefore");
   if (conf().focusMute && shared("focus.on")) {
@@ -2228,6 +2238,12 @@ export default class Sessions extends View {
     this.prefix = InputState.new({ value: conf().branchPrefix ?? "", placeholder: "e.g. me/" });
     this.prefix.on("change", () => setConf({ branchPrefix: this.prefix.value().trim() }));
     this.checks = {};
+    this.appearance = null;
+    cx.spawn(async (cx) => {
+      const text = await readTextFile(`${appHome()}/settings.json`).catch(() => null);
+      this.appearance = (text ? JSON.parse(text).appearance : null) ?? "system";
+      cx.notify();
+    });
     this.checkWelcome(cx);
   }
 
@@ -2276,6 +2292,16 @@ export default class Sessions extends View {
             v_flex().gap(6)
               .child(check(true, "Branch prefix", "Optional. New branches start with it, e.g. me/fix-login-1a2b."))
               .child(div().pl(26).child(Input.new(this.prefix).h(28).px(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12.5))),
+            v_flex().gap(6)
+              .child(check(true, "Appearance", "Firehouse has a dark and a light theme. Match system follows macOS."))
+              .child(h_flex().pl(26).gap(4).children([["dark", "Dark"], ["light", "Light"], ["system", "Match system"]].map(([value, label]) => {
+                const on = this.appearance === value;
+                return div().id(`welcome-appearance-${value}`).px(10).py(4).rounded(6).text_size(12).cursor_pointer().border_1()
+                  .border_color(on ? t.accent : t.border).bg(on ? t.selected : t.raised).text_color(on ? t.foreground : t.muted)
+                  .hover((st) => st.bg(t.hover))
+                  .on_click((_e, cx) => { this.appearance = value; cx.notify(); setAppearance(value).catch(() => null); })
+                  .child(label);
+              }))),
             ...WELCOME_TOOLS.map(([name, , what, install]) => check(this.checks[name], name, this.checks[name] === false ? `${what} Install: ${install}` : what)),
             check(this.checks.skills, "Claude skills", this.checks.skills === false ? "Auto-fix and /firehouse:spin-off need the firehouse plugin in ~/.claude/skills/firehouse. Run the dotfiles install.sh." : "The firehouse plugin: /firehouse:pr-autofix for auto-fix, /firehouse:pr-fix for the PR panel, /firehouse:update-branch and /firehouse:spin-off."),
           )))
