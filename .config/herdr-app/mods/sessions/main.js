@@ -346,11 +346,16 @@ async function spinOff(req) {
   const messagePath = `${dir}/${newId()}.txt`;
   await writeTextFile(messagePath, brief, null);
   const previous = spaces().find((sp) => sp.active)?.id ?? null;
-  const focus = Boolean(shared("focus.on")) || Boolean(source && map("focus.starred")[source.id]);
-  setShared("sessions.pending", [...(shared("sessions.pending") ?? []), { name, section: source ? (map("sessions.membership")[source.id] ?? null) : null, focus, at: Date.now() }]);
-  run("space.new", { name, folder: root, machine: source?.machine ?? "", argv: ["env", `HERDR_BASE=${stack}`, "sh", scriptPath, root, branch, messagePath, "1", "--permission-mode", req.mode || "auto", "--append-system-prompt", note] });
-  if (previous) run("space.select", { id: previous });
-  autoNotify({ title: `Spun off “${name}”`, body: stack ? `${branch}, stacked on ${stack}` : branch, level: "success", timeout: 5000 });
+  const focus = Boolean(shared(“focus.on”)) || Boolean(source && map(“focus.starred”)[source.id]);
+  const wtArgs = [“switch”, branch, “--create”, “--no-cd”, “--format”, “json”, “-y”, ...(stack ? [“--base”, stack] : [])];
+  const wt = await exec(“wt”, wtArgs, { cwd: root, on: source?.machine || undefined }).catch(() => null);
+  const wtLine = wt?.stdout?.split(“\n”).find((l) => l.startsWith(“{“));
+  const sessionFolder = wt?.code === 0 && wtLine ? JSON.parse(wtLine).path : root;
+  const worktreeMode = sessionFolder !== root ? “0” : “1”;
+  setShared(“sessions.pending”, [...(shared(“sessions.pending”) ?? []), { name, section: source ? (map(“sessions.membership”)[source.id] ?? null) : null, focus, at: Date.now() }]);
+  run(“space.new”, { name, folder: sessionFolder, machine: source?.machine ?? “”, argv: [“env”, `HERDR_BASE=${stack}`, “sh”, scriptPath, sessionFolder, branch, messagePath, worktreeMode, “--permission-mode”, req.mode || “auto”, “--append-system-prompt”, note] });
+  if (previous) run(“space.select”, { id: previous });
+  autoNotify({ title: `Spun off “${name}”`, body: stack ? `${branch}, stacked on ${stack}` : branch, level: “success”, timeout: 5000 });
 }
 const PR_LINK = /https:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)/;
 
@@ -2147,8 +2152,15 @@ export default class Sessions extends View {
         const prefix = conf().branchPrefix;
         const branch = choice.pr ? choice.pr : choice.worktree ? `${prefix}${await branchSlug(text, folder)}-${Math.random().toString(16).slice(2, 6)}` : "";
         const flags = [...(choice.model ? ["--model", choice.model] : []), ...(choice.effort ? ["--effort", choice.effort] : []), "--permission-mode", choice.mode, ...(choice.where === "main" ? ["--append-system-prompt", mainCheckoutNote(base(folder))] : [])];
+        let sessionFolder = folder;
+        let worktreeMode = choice.pr ? "2" : choice.worktree ? "1" : "0";
+        if (choice.worktree && !choice.pr) {
+          const wt = await exec("wt", ["switch", branch, "--create", "--no-cd", "--format", "json", "-y"], { cwd: folder, on: machine || undefined }).catch(() => null);
+          const wtLine = wt?.stdout?.split("\n").find((l) => l.startsWith("{"));
+          if (wt?.code === 0 && wtLine) { sessionFolder = JSON.parse(wtLine).path; worktreeMode = "0"; }
+        }
         setShared("sessions.pending", [...(shared("sessions.pending") ?? []), { name, section: choice.section, focus: choice.focus || Boolean(shared("focus.on")), at: Date.now() }]);
-        run("space.new", { name, folder, machine: machine ?? "", argv: ["sh", scriptPath, folder, branch, messagePath, choice.pr ? "2" : choice.worktree ? "1" : "0", ...flags] });
+        run("space.new", { name, folder: sessionFolder, machine: machine ?? "", argv: ["sh", scriptPath, sessionFolder, branch, messagePath, worktreeMode, ...flags] });
         if (background) {
           if (previous) run("space.select", { id: previous });
           if (launch) launch.state = choice.pr ? `#${choice.pr.split("/").pop()}` : branch ? branch : "started";
