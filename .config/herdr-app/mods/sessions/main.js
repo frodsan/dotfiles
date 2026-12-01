@@ -526,7 +526,7 @@ export function snoozed(id, now = Date.now()) {
 }
 
 function snoozeLabel(id) {
-  return map("focus.untilReview")[id] ? "approved or commented" : map("focus.untilQueue")[id] ? "it leaves the merge queue" : snoozeHint(map("focus.snoozed")[id]);
+  return map("focus.untilReview")[id] ? "reviewed" : map("focus.untilQueue")[id] ? "it leaves the merge queue" : snoozeHint(map("focus.snoozed")[id]);
 }
 
 export function hidden(id, now = Date.now()) {
@@ -2257,7 +2257,7 @@ export default class Sessions extends View {
       const custom = this.snoozeInput ? parseSnooze(this.snoozeInput.value()) : null;
       return v_flex().id("sessions-snooze").w_full().p(5).bg(t.popover)
         .children(SNOOZE.map(([key, text, until]) => option(key, typeof text === "function" ? text() : text, until(), () => { close(); snooze(id, until()); })))
-        .when(Boolean(p.menu.prOpen) && !store, (el) => el.child(option("review", "Until approved or commented", null, () => { close(); snooze(id, "review"); })))
+        .when(Boolean(p.menu.prOpen) && !store, (el) => el.child(option("review", "Until reviewed", null, () => { close(); snooze(id, "review"); })))
         .child(line())
         .when(!this.customOpen, (el) => el.child(option("custom", "Custom…", null, (cx) => { this.customOpen = true; this.snoozeInput.focus(); cx.timer.after(40, () => this.snoozeInput.focus()); cx.notify(); })))
         .when(Boolean(this.customOpen), (el) => el.child(v_flex().px(6).pt(2).pb(4).gap(5)
