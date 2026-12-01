@@ -1188,7 +1188,22 @@ export default class Sessions extends View {
         const number = enabled[id].number;
         if (!number) continue;
         const text = await readTextFile(`${AUTOFIX_DIR()}/${number}.json`).catch(() => null);
-        if (!text) continue;
+        if (!text) {
+          // Claude can finish a round without writing its report. Without this, the round never ends
+          // and merge when ready waits forever. After a minute of Claude idle, count the round as done.
+          const round = enabled[id].round;
+          const space = spaces().find((sp) => sp.id === id);
+          const open = round && (!status[id] || status[id].at < round.at);
+          const idle = open && space && space.status !== "working" && space.status !== "blocked" && Date.now() - round.at > 60000;
+          this.fixIdleSince ??= {};
+          if (!idle) { delete this.fixIdleSince[id]; continue; }
+          this.fixIdleSince[id] ??= Date.now();
+          if (Date.now() - this.fixIdleSince[id] < 60000) continue;
+          delete this.fixIdleSince[id];
+          status[id] = { state: "done", reason: "Claude finished without a report", at: Date.now() };
+          changed = true;
+          continue;
+        }
         await exec("rm", ["-f", `${AUTOFIX_DIR()}/${number}.json`]);
         const report = JSON.parse(text);
         status[id] = { state: report.state === "needs_you" ? "needs_you" : "done", reason: report.reason ?? "", at: Date.now() };
