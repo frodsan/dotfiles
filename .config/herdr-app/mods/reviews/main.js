@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextView, TextareaState, Textarea } from "gpui-base";
-import { exec, run, theme, shared, setShared, props, openOverlay, closeOverlay, settings, readTextFile, writeTextFile, appHome } from "herdr";
+import { exec, run, notify, theme, shared, setShared, props, openOverlay, closeOverlay, settings, readTextFile, writeTextFile, appHome } from "herdr";
 
 const ICON = (name) => `mods/reviews/assets/${name}.svg`;
 const SICON = (name) => `mods/sessions/assets/${name}.svg`;
@@ -48,7 +48,63 @@ const snoozedUntil = (pr) => {
 };
 const isSnoozed = (pr) => snoozedUntil(pr) > 0;
 const isBot = (author) => author?.__typename === "Bot";
-const findPr = (url) => items().find((p) => p.url === url) ?? settledReviews()[url]?.pr ?? null;
+// Watched PRs stay in a Watching section until they merge or close. Each entry is
+// { pr, at, state, merge, job, remove }. merge is null, "pending", "queue", "auto" or "disable".
+// The menus only set flags. The watch copy makes every gh call, because a menu closes before an await ends.
+const WATCHED = "reviews.watched";
+const watched = () => shared(WATCHED) ?? {};
+const watchEntry = (url) => { const e = watched()[url]; return e && !e.remove ? e : null; };
+const updateWatched = (url, change) => setShared(WATCHED, { ...watched(), [url]: { ...watched()[url], ...change } });
+const kickWatched = () => setShared("reviews.watchKick", Date.now());
+function setWatched(pr, on) {
+  if (on) setShared(WATCHED, { ...watched(), [pr.url]: { pr, at: Date.now(), state: null, merge: null } });
+  else updateWatched(pr.url, { remove: true });
+  kickWatched();
+}
+function setMerge(url, on) {
+  const entry = watchEntry(url);
+  if (!entry) return;
+  updateWatched(url, on ? { merge: "pending", job: null } : { merge: entry.merge === "auto" ? "disable" : null, job: null });
+  kickWatched();
+}
+const merging = (entry) => ["pending", "queue", "auto"].includes(entry?.merge);
+const findPr = (url) => items().find((p) => p.url === url) ?? settledReviews()[url]?.pr ?? watched()[url]?.pr ?? null;
+
+const WATCH_FIELDS = `id title state isDraft mergeable mergeStateStatus reviewDecision isMergeQueueEnabled isInMergeQueue autoMergeRequest { enabledAt } baseRefName
+  repository { nameWithOwner defaultBranchRef { name } } commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }`;
+async function fetchWatched(urls) {
+  const query = `query { ${urls.map((url, i) => `w${i}: resource(url: ${JSON.stringify(url)}) { ... on PullRequest { ${WATCH_FIELDS} } }`).join(" ")} }`;
+  const r = await exec("gh", ["api", "graphql", "-f", `query=${query}`]).catch(() => null);
+  if (r?.code !== 0) return null;
+  const data = JSON.parse(r.stdout).data ?? {};
+  const out = {};
+  urls.forEach((url, i) => {
+    const n = data[`w${i}`];
+    if (!n?.id) return;
+    const base = n.repository?.defaultBranchRef?.name;
+    out[url] = {
+      id: n.id, title: n.title, state: n.state, isDraft: n.isDraft, mergeable: n.mergeable, mergeStateStatus: n.mergeStateStatus,
+      reviewDecision: n.reviewDecision, isMergeQueueEnabled: n.isMergeQueueEnabled, isInMergeQueue: n.isInMergeQueue,
+      autoMerge: Boolean(n.autoMergeRequest), repo: n.repository?.nameWithOwner, stacked: Boolean(base) && n.baseRefName !== base,
+      checks: n.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state ?? null,
+    };
+  });
+  return out;
+}
+
+function watchStatus(entry) {
+  const s = entry.state;
+  if (!s) return "Checking…";
+  if (entry.job === "queued") return "In the merge queue";
+  if (entry.job === "dropped") return "Left the merge queue";
+  if (s.mergeable === "CONFLICTING") return "Conflicts";
+  if (s.checks === "FAILURE" || s.checks === "ERROR") return "CI failing";
+  if (s.reviewDecision === "CHANGES_REQUESTED") return "Changes requested";
+  if (s.reviewDecision === "REVIEW_REQUIRED") return "Needs another approval";
+  if (s.checks === "PENDING" || s.checks === "EXPECTED") return "CI running";
+  if (s.isDraft) return "Draft";
+  return "Ready to merge";
+}
 
 function ago(iso) {
   const minutes = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60000));
@@ -174,8 +230,10 @@ export default class Reviews extends View {
     }
     // The watch copy fetches. Redraw when a refresh starts or ends, so the spinner shows and stops.
     cx.timer.every(500, (cx) => {
-      if (isRefreshing() === this.refreshing) return;
+      const seen = JSON.stringify(shared(WATCHED) ?? null);
+      if (isRefreshing() === this.refreshing && seen === this.seenWatched) return;
       this.refreshing = isRefreshing();
+      this.seenWatched = seen;
       cx.notify();
     });
     cx.timer.every(30000, (cx) => cx.notify());
@@ -183,6 +241,76 @@ export default class Reviews extends View {
 
   initWatch(cx) {
     cx.timer.every(2000, (cx) => this.runReviews(cx));
+    this.watchedAt = 0;
+    cx.timer.every(2000, (cx) => {
+      const asked = Math.max(shared("reviews.watchKick") ?? 0, shared("reviews.refresh") ?? 0);
+      if (Date.now() - this.watchedAt > 60000 || asked > this.watchedAt) this.runWatched(cx);
+    });
+  }
+
+  // Follows the watched PRs once a minute: refreshes their state, runs Merge when ready,
+  // and moves a merged or closed PR to Recently reviewed.
+  runWatched(cx) {
+    const urls = Object.keys(watched());
+    if (this.watching || !urls.length) return;
+    this.watching = true;
+    this.watchedAt = Date.now();
+    cx.spawn(async (cx) => {
+      try {
+        const states = await fetchWatched(urls);
+        if (!states) return;
+        const gh = (args) => exec("gh", args).catch(() => ({ code: 1, stderr: "gh failed" }));
+        const fail = (title, r) => notify({ title, body: (r.stderr || r.stdout || "").trim().slice(0, 300), level: "error" });
+        for (const url of urls) {
+          const entry = watched()[url];
+          const s = states[url];
+          if (!entry || !s) continue;
+          const name = `${base(s.repo)}#${entry.pr.number}`;
+          if (entry.remove || s.state !== "OPEN") {
+            if (entry.merge === "auto" && s.autoMerge && s.state === "OPEN") await gh(["pr", "merge", url, "--disable-auto"]);
+            if (s.state !== "OPEN") setShared("reviews.settled", { ...settledReviews(), [url]: { pr: entry.pr, reason: s.state === "MERGED" ? "merged" : "closed", at: Date.now() } });
+            setShared(WATCHED, Object.fromEntries(Object.entries(watched()).filter(([key]) => key !== url)));
+            continue;
+          }
+          const change = { state: s, pr: { ...entry.pr, title: s.title, isDraft: s.isDraft, ci: s.checks, reviewDecision: s.reviewDecision } };
+          if (entry.merge === "disable") {
+            if (s.autoMerge) { const r = await gh(["pr", "merge", url, "--disable-auto"]); if (r.code !== 0) fail(`Could not turn off auto-merge: ${name}`, r); }
+            change.merge = null;
+          } else if (entry.merge === "pending") {
+            if (s.stacked) {
+              notify({ title: `Merge when ready is off: ${name}`, body: "This PR is stacked on another branch. Merge the PR below it first.", level: "error" });
+              change.merge = null;
+            } else if (s.isMergeQueueEnabled) {
+              change.merge = "queue";
+              change.job = s.isInMergeQueue ? "queued" : "waiting";
+            } else {
+              const m = await gh(["repo", "view", s.repo, "--json", "viewerDefaultMergeMethod", "--jq", ".viewerDefaultMergeMethod"]);
+              const method = (m.stdout ?? "").trim();
+              const r = await gh(["pr", "merge", url, "--auto", method === "SQUASH" ? "--squash" : method === "REBASE" ? "--rebase" : "--merge"]);
+              if (r.code === 0) { change.merge = "auto"; change.state = { ...s, autoMerge: true }; }
+              else { fail(`Could not turn on auto-merge: ${name}`, r); change.merge = null; }
+            }
+          } else if (entry.merge === "auto" && !s.autoMerge) {
+            change.merge = null;
+          }
+          if ((change.merge ?? entry.merge) === "queue") {
+            const job = change.job ?? entry.job;
+            if (s.isInMergeQueue) change.job = "queued";
+            else if (job === "queued") {
+              change.job = "dropped";
+              notify({ title: `Left the merge queue: ${name}`, body: "Look at the PR. Turn Merge when ready off and on to queue it again.", level: "error" });
+            } else if (job === "waiting" && !s.isDraft && s.mergeable === "MERGEABLE" && s.reviewDecision === "APPROVED" && ["CLEAN", "UNSTABLE", "HAS_HOOKS"].includes(s.mergeStateStatus)) {
+              const r = await gh(["api", "graphql", "-f", "query=mutation($id: ID!) { enqueuePullRequest(input: { pullRequestId: $id }) { mergeQueueEntry { position } } }", "-f", `id=${s.id}`]);
+              if (r.code === 0) change.job = "queued";
+            }
+          }
+          updateWatched(url, change);
+        }
+      } finally {
+        this.watching = false;
+        cx.notify();
+      }
+    });
   }
 
   runReviews(cx) {
@@ -260,6 +388,10 @@ export default class Reviews extends View {
       .child(div().my(4).h(1).bg(t.border))
       .child(item("snooze", isSnoozed(pr) ? `Snoozed until ${when(snoozedUntil(pr))}…` : "Snooze…", ICON("clock"), () => this.snooze(pr)))
       .child(div().my(4).h(1).bg(t.border))
+      .child(item("watch", watchEntry(pr.url) ? "Stop watching" : "Watch until merged", "mods/workspace-chrome/pin.svg", () => setWatched(pr, !watchEntry(pr.url))))
+      .when(Boolean(watchEntry(pr.url)), (el) => el.child(item("merge", merging(watchEntry(pr.url)) ? "Stop merge when ready" : "Merge when ready", SICON("pr-merged"),
+        () => setMerge(pr.url, !merging(watchEntry(pr.url))))))
+      .child(div().my(4).h(1).bg(t.border))
       .child(item("github", "Open on GitHub", ICON("external-link"), () => exec("open", [pr.url])));
   }
 
@@ -286,9 +418,10 @@ export default class Reviews extends View {
     });
   }
 
-  folded(id, icon, title, rows, t) {
+  folded(id, icon, title, rows, t, openByDefault = false) {
     if (!rows.length) return [];
-    const open = localStorage.getItem(`reviews.${id}.open`) === "1";
+    const stored = localStorage.getItem(`reviews.${id}.open`);
+    const open = stored === null ? openByDefault : stored === "1";
     const head = h_flex().id(`reviews-${id}`).mt(12).px(6).py(4).gap(6).items_center().rounded(6).text_size(12).text_color(t.dim).cursor_pointer().hover((st) => st.bg(t.hover))
       .on_click((_e, cx) => { localStorage.setItem(`reviews.${id}.open`, open ? "0" : "1"); cx.notify(); })
       .child(svg(ICON(open ? "chevron-down" : "chevron-right")).size(12).flex_none())
@@ -305,7 +438,9 @@ export default class Reviews extends View {
     const live = items().filter((pr) => !settled[pr.url]);
     const waiting = live.filter((pr) => !isSnoozed(pr));
     const sleeping = live.filter(isSnoozed).sort((a, b) => snoozedUntil(a) - snoozedUntil(b));
-    const done = Object.values(settled).filter((e) => Date.now() - e.at < settledMs()).sort((a, b) => b.at - a.at);
+    const done = Object.values(settled).filter((e) => !watchEntry(e.pr.url) && Date.now() - e.at < settledMs()).sort((a, b) => b.at - a.at);
+    const following = Object.values(watched()).filter((e) => !e.remove && !live.some((pr) => pr.url === e.pr.url)).sort((a, b) => a.at - b.at);
+    const menu = (pr) => openOverlay({ mod: "reviews", kind: "popup", width: 240, height: watchEntry(pr.url) ? 197 : 169, props: { menu: { pr } } });
     const selected = shared("reviews.selected");
     const row = (pr, grouped = false) => {
       const key = `review-${pr.url}`;
@@ -313,7 +448,7 @@ export default class Reviews extends View {
       return h_flex().id(key).px(8).py(6).gap(8).items_center().rounded(8).cursor_pointer()
         .when(on, (el) => el.bg(t.selected)).when(!on, (el) => el.hover((st) => st.bg(t.hover)))
         .on_click(() => selectReview(pr.url))
-        .on_mouse_down("right", () => openOverlay({ mod: "reviews", kind: "popup", width: 240, height: 132, props: { menu: { pr } } }))
+        .on_mouse_down("right", () => menu(pr))
         .child(svg(ICON(pr.isDraft ? "pr-draft" : "pr-open")).size(13).flex_none().text_color(pr.isDraft ? t.dim : t.done))
         .child(v_flex().flex_1().min_w(0)
           .child(div().truncate().text_size(13).text_color(t.foreground).child(pr.title))
@@ -322,10 +457,28 @@ export default class Reviews extends View {
     const settledRow = (e) => h_flex().id(`review-settled-${e.pr.url}`).px(8).py(5).gap(8).items_center().rounded(6).cursor_pointer()
       .when(e.pr.url === selected, (el) => el.bg(t.selected)).when(e.pr.url !== selected, (el) => el.hover((st) => st.bg(t.hover)))
       .on_click(() => selectReview(e.pr.url))
+      .on_mouse_down("right", () => menu(e.pr))
       .child(svg(SICON("archive")).size(12).flex_none().text_color(t.dim))
       .child(v_flex().flex_1().min_w(0)
         .child(div().truncate().text_size(12.5).text_color(t.muted).child(e.pr.title))
         .child(div().truncate().text_size(11).text_color(e.reason === "approved" ? t.done : t.dim).child(`${base(e.pr.repo)}#${e.pr.number} · ${e.reason} ${when(e.at)}`)));
+    const watchRow = (e) => {
+      const status = watchStatus(e);
+      const color = ["Conflicts", "CI failing", "Changes requested", "Left the merge queue"].includes(status) ? t.blocked
+        : ["Ready to merge", "In the merge queue"].includes(status) ? t.done : t.dim;
+      const mergeTip = e.merge === "queue" ? "Merge when ready: Herdr adds it to the merge queue once it is approved and green"
+        : e.merge === "auto" ? "Auto-merge is on: GitHub merges this PR when it is ready" : "Turning on merge when ready…";
+      return h_flex().id(`review-watched-${e.pr.url}`).px(8).py(6).gap(8).items_center().rounded(8).cursor_pointer()
+        .when(e.pr.url === selected, (el) => el.bg(t.selected)).when(e.pr.url !== selected, (el) => el.hover((st) => st.bg(t.hover)))
+        .on_click(() => selectReview(e.pr.url))
+        .on_mouse_down("right", () => menu(e.pr))
+        .child(svg(e.job === "queued" ? SICON("git-merge-queue") : ICON("pr-open")).size(13).flex_none().text_color(e.job === "queued" ? t.working : t.done))
+        .child(v_flex().flex_1().min_w(0)
+          .child(div().truncate().text_size(13).text_color(t.foreground).child(e.pr.title))
+          .child(div().truncate().text_size(11).text_color(color).child(`${base(e.pr.repo)}#${e.pr.number} · ${status}`)))
+        .when(merging(e), (el) => el.child(div().id(`review-watched-merge-${e.pr.url}`).flex_none().text_color(t.done).tooltip(mergeTip)
+          .child(svg(SICON("pr-merged")).size(12))));
+    };
     return v_flex().size_full().min_h(0).bg(t.chrome).text_color(t.foreground)
       .child(h_flex().flex_none().px(14).pt(4).pb(2).gap(8).items_center()
         .child(div().flex_1().text_size(12.5).font_medium().child(data ? `Reviews · ${waiting.length}` : "Reviews"))
@@ -337,6 +490,7 @@ export default class Reviews extends View {
         .when(!data, (el) => el.child(div().px(8).py(8).text_size(12.5).text_color(t.dim).child("Asking GitHub…")))
         .when(Boolean(data) && waiting.length === 0, (el) => el.child(div().px(8).py(8).text_size(12.5).text_color(t.dim).child("No reviews waiting for you.")))
         .children(this.repoGroups(waiting, row, t))
+        .children(this.folded("watching", "mods/workspace-chrome/pin.svg", "Watching", following.map(watchRow), t, true))
         .children(this.folded("snoozed", ICON("clock"), "Snoozed", sleeping.map((pr) => row(pr)), t))
         .children(this.folded("settled", SICON("check"), "Recently reviewed", done.map(settledRow), t)));
   }
@@ -863,6 +1017,22 @@ export default class Reviews extends View {
     });
   }
 
+  // Not watched: "Watch". Watched: a Merge when ready toggle. Stop watching is in the row menu.
+  watchButton(t, pr) {
+    const entry = watchEntry(pr.url);
+    const on = merging(entry);
+    const [label, icon, tip, action] = !entry
+      ? ["Watch", "mods/workspace-chrome/pin.svg", "Keep this PR in the Watching list until it merges or closes", () => setWatched(pr, true)]
+      : [on ? "Merge when ready ✓" : "Merge when ready", SICON("pr-merged"), on ? "Turn off merge when ready" : "Add it to the merge queue, or turn on auto-merge, once it is approved and green", () => setMerge(pr.url, !on)];
+    return h_flex().id("review-watch").flex_none().h(30).px(12).gap(6).items_center().rounded(7).text_size(12.5).cursor_pointer()
+      .bg(t.raised).border_1().border_color(t.border).hover((st) => st.bg(t.hover))
+      .when(on, (el) => el.text_color(t.done))
+      .tooltip(tip)
+      .on_click((_e, cx) => { action(); cx.notify(); })
+      .child(svg(icon).size(13).flex_none())
+      .child(label);
+  }
+
   checkoutButton(t, pr) {
     return h_flex().id("review-checkout").flex_none().h(30).px(12).gap(6).items_center().rounded(7).text_size(12.5).cursor_pointer()
       .bg(t.raised).border_1().border_color(t.border).hover((st) => st.bg(t.hover))
@@ -1098,6 +1268,7 @@ export default class Reviews extends View {
           .when(pr.ci === "FAILURE" || pr.ci === "ERROR", (el) => el.child(svg(ICON("x")).size(16).flex_none().text_color(t.blocked).tooltip("CI failing")))
           .when(pr.ci === "PENDING" || pr.ci === "EXPECTED", (el) => el.child(div().size(9).mx(3).flex_none().rounded(5).bg(t.working).loop("opacity", { from: 0.35, to: 1, period: 1200 }).tooltip("CI running")))
           .child(div().flex_1().min_w(0).text_size(17).font_semibold().child(pr.title))
+          .child(this.watchButton(t, pr))
           .child(this.checkoutButton(t, pr))
           .child(this.reviewButton(t, pr, this.load(pr, cx))))
         .child(h_flex().gap(8).items_center().text_size(12.5).text_color(t.dim)
