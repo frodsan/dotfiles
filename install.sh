@@ -45,7 +45,7 @@ usage() {
   echo "With --force, each existing file is moved to <name>.bak before it is linked."
   echo "With --links, it only links and copies the files, for example after adding one."
   echo "Firehouse, the Herdr setup, comes from its own repo, cloned into \$FIREHOUSE_DIR"
-  echo "(default ~/Code/frodsan/firehouse). Its install.sh links and copies it."
+  echo "(default ~/Code/frodsan/firehouse). Its dev/install.sh links and copies it."
   echo "With --sync, it only copies the Firehouse mods, for example after a git pull there."
 }
 
@@ -184,7 +184,7 @@ install_firehouse() {
     echo "  cloned   $FIREHOUSE_URL into $FIREHOUSE_DIR"
   fi
 
-  FORCE="$FORCE" bash "$FIREHOUSE_DIR/install.sh" "$@" | sed "s/^/  /"
+  FORCE="$FORCE" bash "$FIREHOUSE_DIR/dev/install.sh" "$@" | sed "s/^/  /"
 }
 
 link_files() {

@@ -19,7 +19,7 @@ This repo is public. Everything in it, including commit messages, is published.
 
 ## Firehouse
 
-Firehouse, the Herdr setup and its Claude skills, has its own public repo: https://github.com/frodsan/firehouse. `install.sh` clones it into `~/Code/frodsan/firehouse` and runs its `install.sh`. Change Firehouse in that clone and follow its `CLAUDE.md`. This repo keeps only `.config/herdr-app/settings.json`.
+Firehouse, the Herdr setup and its Claude skills, has its own public repo: https://github.com/frodsan/firehouse. `install.sh` clones it into `~/Code/frodsan/firehouse` and runs its `dev/install.sh`. Change Firehouse in that clone and follow its `CLAUDE.md`. This repo keeps only `.config/herdr-app/settings.json`.
 
 ## Commit
 
