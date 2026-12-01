@@ -64,4 +64,4 @@ mkdir -p ~/.config/herdr-app/data/autofix
 printf '{"state":"%s","reason":"%s"}\n' <done|needs_you> "<one short line>" > ~/.config/herdr-app/data/autofix/<PR number>.json
 ```
 
-Use `needs_you` when you asked the author something, stopped at a limit, or fixed a teammate's thread that the author still has to answer. Use `done` otherwise. Keep `reason` free of quotes and line breaks. Then reply with a short summary: what you fixed, what you pushed, and what you need from the author. List each teammate thread you fixed with its link and the short commit SHA, so the author can answer it.
+Use `needs_you` when you asked the author something, stopped at a limit, or fixed a teammate's thread that the author still has to answer. Use `done` otherwise. Keep `reason` free of quotes and line breaks. Then reply with a short summary: what you fixed, what you pushed, and what you need from the author. Give the GitHub link of every item you ask the author about, skipped or left open, so the author can read it on GitHub. List each teammate thread you fixed with its link and the short commit SHA, so the author can answer it.
