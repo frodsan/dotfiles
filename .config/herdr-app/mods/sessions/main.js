@@ -1107,6 +1107,20 @@ export default class Sessions extends View {
       const key = `${s.id}|${command}`;
       cx.spawn(async (cx) => {
         const shell = await exec("sh", ["-c", 'dscl . -read "/Users/$USER" UserShell 2>/dev/null | awk \'{print $2}\'']).catch(() => null);
+        if (command === "changes") {
+          // lazygit exits at once outside a git repo, so say why here instead of opening a pane that fails.
+          const on = s.machine ?? undefined;
+          const repo = await exec("git", ["rev-parse", "--is-inside-work-tree"], { cwd: folder, on }).catch(() => null);
+          if (repo?.code !== 0 || repo.stdout.trim() !== "true") {
+            notify({ title: "Changes needs a git repository", body: `${folder.replace(home(), "~")} is not in a git repository. Open Changes from a session in a repo.`, level: "info" });
+            return;
+          }
+          const found = await exec(shell?.stdout.trim() || "/bin/zsh", ["-ilc", "command -v lazygit"], { on }).catch(() => null);
+          if (found?.code !== 0) {
+            notify({ title: "lazygit is not installed", body: "Changes opens lazygit. Install it with brew install lazygit.", level: "info" });
+            return;
+          }
+        }
         run("terminal.open", { argv: [shell?.stdout.trim() || "/bin/zsh", "-ilc", TOOLS[command].script], folder, place: "right" });
         for (let i = 0; i < 20; i++) {
           const added = panes().find((p) => p.tab === tab && !before.has(p.pane));
