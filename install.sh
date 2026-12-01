@@ -9,6 +9,8 @@ DOTFILES=""
 if [[ -n "$SCRIPT" && -f "$SCRIPT" ]]; then
   DOTFILES="$(cd "$(dirname "$SCRIPT")" && pwd)"
 fi
+FIREHOUSE_URL="https://github.com/frodsan/firehouse.git"
+FIREHOUSE_DIR="${FIREHOUSE_DIR:-$HOME/Code/frodsan/firehouse}"
 FORCE="${FORCE:-0}"
 LINKS_ONLY=0
 SYNC_ONLY=0
@@ -17,12 +19,6 @@ FILES=(
   .bundle/config
   .claude/CLAUDE.md
   .claude/rules/ruby.md
-  .claude/skills/firehouse
-  .config/herdr-app/keys.json
-  .config/herdr-app/layouts/Firehouse.json
-  .config/herdr-app/themes/firehouse.json
-  .config/herdr-app/firehouse
-  .config/herdr-app/themes/firehouse-light.json
   .config/nvim
   .gemrc
   .gitconfig
@@ -39,15 +35,6 @@ COPIES=(
   .config/herdr-app/settings.json
 )
 
-SYNCS=(
-  .config/herdr-app/mods/sessions
-  .config/herdr-app/mods/chats
-  .config/herdr-app/mods/custom-commands
-  .config/herdr-app/mods/shortcuts
-  .config/herdr-app/mods/reviews
-  .config/herdr-app/mods/firehouse-settings
-)
-
 usage() {
   echo "Usage: install.sh [--force] [--links] [--sync]"
   echo
@@ -57,8 +44,9 @@ usage() {
   echo "Existing files are left alone unless you pass --force or set FORCE=1."
   echo "With --force, each existing file is moved to <name>.bak before it is linked."
   echo "With --links, it only links and copies the files, for example after adding one."
-  echo "With --sync, it only copies the Herdr mods, for example after changing one."
-  echo "Herdr reloads copied mods, but not linked ones."
+  echo "Firehouse, the Herdr setup, comes from its own repo, cloned into \$FIREHOUSE_DIR"
+  echo "(default ~/Code/frodsan/firehouse). Its install.sh links and copies it."
+  echo "With --sync, it only copies the Firehouse mods, for example after a git pull there."
 }
 
 parse_args() {
@@ -183,34 +171,20 @@ copy_file() {
   echo "  copied   ~/$file"
 }
 
-sync_dir() {
-  local file="$1"
-  local source="$DOTFILES/$file"
-  local target="$HOME/$file"
+install_firehouse() {
+  echo "==> Firehouse"
 
-  if [[ -L "$target" ]]; then
-    if [[ "$(readlink "$target")" != "$source" && "$FORCE" != "1" ]]; then
-      echo "  skipped  ~/$file links somewhere else. Run with --force to replace it."
+  if [[ ! -d "$FIREHOUSE_DIR/.git" ]]; then
+    if [[ -e "$FIREHOUSE_DIR" ]]; then
+      echo "  skipped  $FIREHOUSE_DIR exists and is not a git clone. Move it away, or set FIREHOUSE_DIR."
       return
     fi
-    rm "$target"
-    echo "  unlinked ~/$file"
-  elif [[ -e "$target" && ! -d "$target" ]]; then
-    echo "  skipped  ~/$file is not a folder"
-    return
+    mkdir -p "$(dirname "$FIREHOUSE_DIR")"
+    git clone -q "$FIREHOUSE_URL" "$FIREHOUSE_DIR"
+    echo "  cloned   $FIREHOUSE_URL into $FIREHOUSE_DIR"
   fi
 
-  mkdir -p "$target"
-  rsync -a --delete --exclude gpui-kit.d.ts --exclude jsconfig.json --exclude .DS_Store "$source/" "$target/"
-  echo "  synced   ~/$file"
-}
-
-sync_files() {
-  echo "==> Herdr mods"
-
-  for file in "${SYNCS[@]}"; do
-    sync_dir "$file"
-  done
+  FORCE="$FORCE" bash "$FIREHOUSE_DIR/install.sh" "$@" | sed "s/^/  /"
 }
 
 link_files() {
@@ -306,19 +280,19 @@ if [[ -z "$DOTFILES" || ! -f "$DOTFILES/Brewfile" ]]; then
   exit
 fi
 if [[ "$SYNC_ONLY" -eq 1 ]]; then
-  sync_files
+  install_firehouse --sync
   exit
 fi
 if [[ "$LINKS_ONLY" -eq 1 ]]; then
   link_files
-  sync_files
+  install_firehouse
   create_local_files
   exit
 fi
 install_homebrew
 install_packages
 link_files
-sync_files
+install_firehouse
 create_local_files
 select_herdr_layout
 install_rust_analyzer

@@ -14,20 +14,12 @@ This repo is public. Everything in it, including commit messages, is published.
 ## Add a file
 
 1. Copy the file into the repo at the same path it has under the home folder.
-2. Add that path to `FILES` in `install.sh`. A file that its app rewrites goes in `COPIES` instead. A Herdr mod folder goes in `SYNCS`, because Herdr reloads copied mods but not linked ones.
+2. Add that path to `FILES` in `install.sh`. A file that its app rewrites goes in `COPIES` instead.
 3. Run `./install.sh --links`.
 
-## Change a Herdr mod
+## Firehouse
 
-After you change a file in `.config/herdr-app/mods`, and after a pull that changes one, run `./install.sh --sync`. It copies the mods into `~/.config/herdr-app/mods`, and Herdr reloads them. Edit the mods only in the repo, because the sync overwrites the copies.
-
-## Version Firehouse
-
-Firehouse is the Herdr setup in `.config/herdr-app` and the skills in `.claude/skills/firehouse`. Its version is in `.config/herdr-app/firehouse/VERSION`, and its changes are in `CHANGELOG.md` next to it. Herdr shows a "What's new" dialog when the version goes up.
-
-- When a commit changes what a Firehouse user sees or does, bump the version in the same commit. Raise the minor number for a feature and the patch number for a fix. Internal changes, like refactors or RECIPE edits, need no bump.
-- Add an entry at the top of `CHANGELOG.md`: `## <version> · <date>`, then one short line for each change, written for the user. Start a fix with "Fix:".
-- Changes since the last bump can share one entry. Bump the version once per push, not once per commit.
+Firehouse, the Herdr setup and its Claude skills, has its own public repo: https://github.com/frodsan/firehouse. `install.sh` clones it into `~/Code/frodsan/firehouse` and runs its `install.sh`. Change Firehouse in that clone and follow its `CLAUDE.md`. This repo keeps only `.config/herdr-app/settings.json`.
 
 ## Commit
 
