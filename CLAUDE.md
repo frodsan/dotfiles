@@ -23,4 +23,4 @@ Firehouse, the Herdr setup and its Claude skills, has its own public repo: https
 
 ## Commit
 
-Commit straight to master. Do not create branches.
+Work on a branch and open a pull request against master. Keep each pull request to one change.
