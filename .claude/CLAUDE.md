@@ -14,7 +14,7 @@ Write plain, direct English for a busy engineer. Lead with the answer, then the 
 
 ### Words
 
-- I am not a native English speaker. Use common words that a non-native reader knows. Do not use idioms, slang or phrasal verbs with a meaning that is not literal, like "maxed out", "skews senior" or "rest on".
+- I am not a native English speaker. Use common words that a non-native reader knows. Do not use idioms, slang or phrasal verbs with a meaning that is not literal, like "boil down to", "rule of thumb", "ramp up" or "on the fly".
 - Use the plain word: "use", not "utilize" or "leverage". Say "is" or "has", not "serves as", "stands as", "boasts" or "features". Do not replace a banned word with the next cliché.
 - Do not use these words: additionally, crucial, delve, enhance, foster, landscape, pivotal, showcase, testament, underscore, vibrant.
 - Do not use abstract metaphor nouns: substrate, wedge, vector, nexus, primitive, harness, surface, scaffolding, paradigm, ratchet, north star, flywheel. Use the concrete word.
