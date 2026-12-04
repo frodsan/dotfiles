@@ -103,7 +103,8 @@ bootstrap() {
     git clone "$REPO_URL" "$CLONE_DIR"
   fi
 
-  exec bash "$CLONE_DIR/install.sh" "$@"
+  # Run from curl, stdin is the pipe. Read it from the terminal, so Homebrew can ask for the sudo password.
+  exec bash "$CLONE_DIR/install.sh" "$@" </dev/tty
 }
 
 install_homebrew() {
