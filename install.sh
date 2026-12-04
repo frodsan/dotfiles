@@ -257,9 +257,18 @@ select_herdr_layout() {
 install_rust_analyzer() {
   echo "==> rust-analyzer"
 
+  # This run did not read .zprofile, which puts the Homebrew rustup on the PATH.
+  export PATH="$(brew --prefix)/opt/rustup/bin:$PATH"
+
   if ! command -v rustup >/dev/null; then
-    echo "  skipped  rustup is missing. Install it from https://rustup.rs, then run install.sh again."
+    echo "  skipped  rustup is missing. Run brew bundle, then run install.sh again."
     return
+  fi
+
+  # The Homebrew rustup comes without a toolchain, and rust-analyzer needs one.
+  if ! rustup default >/dev/null 2>&1; then
+    rustup default stable
+    echo "  added    the stable Rust toolchain"
   fi
 
   if [[ "$(rustup component list --installed)" == *rust-analyzer* ]]; then

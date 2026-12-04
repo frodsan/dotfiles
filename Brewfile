@@ -16,6 +16,7 @@ brew "node"
 brew "anomalyco/tap/opencode-v2"
 brew "podman"
 brew "ripgrep"
+brew "rustup"
 brew "tree-sitter-cli"
 brew "worktrunk"
 
