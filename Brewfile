@@ -13,7 +13,7 @@ brew "jump"
 brew "lazygit"
 brew "neovim"
 brew "node"
-brew "anomalyco/tap/opencode-v2"
+brew "anomalyco/tap/opencode-v2", trusted: true
 brew "podman"
 brew "ripgrep"
 brew "rustup"
