@@ -1,0 +1,5 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  // Claude Code loads this rule only for Ruby files. opencode has no rules per file type, so it always loads it.
+  "instructions": ["~/.claude/rules/ruby.md"]
+}

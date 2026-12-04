@@ -16,10 +16,10 @@ LINKS_ONLY=0
 SYNC_ONLY=0
 
 FILES=(
+  .agents/skills/book-summary
   .bundle/config
-  .claude/CLAUDE.md
-  .claude/rules/ruby.md
   .config/nvim
+  .config/opencode/opencode.jsonc
   .gemrc
   .gitconfig
   .gitignore
@@ -29,6 +29,15 @@ FILES=(
   .zprofile
   .zshenv
   .zshrc
+)
+
+# Files linked at another path than their place in the repo, as "<repo path>:<home path>".
+# The agent files live once in .agents/, and each coding agent reads them from its own folder.
+ALIASES=(
+  .agents/AGENTS.md:.claude/CLAUDE.md
+  .agents/AGENTS.md:.config/opencode/AGENTS.md
+  .agents/rules/ruby.md:.claude/rules/ruby.md
+  .agents/skills/book-summary:.claude/skills/book-summary
 )
 
 COPIES=(
@@ -120,14 +129,20 @@ same_content() {
   diff -rq "$1" "$2" >/dev/null 2>&1
 }
 
+# link_file <repo path> [home path]: the home path is the repo path unless given.
 link_file() {
-  local file="$1"
-  local source="$DOTFILES/$file"
+  local source="$DOTFILES/$1"
+  local file="${2:-$1}"
   local target="$HOME/$file"
 
   if [[ -L "$target" && "$(readlink "$target")" == "$source" ]]; then
     echo "  ok       ~/$file is already linked"
     return
+  fi
+
+  # A link whose file is gone, for example after a file moved in the repo, is replaced.
+  if [[ -L "$target" && ! -e "$target" ]]; then
+    rm "$target"
   fi
 
   if [[ -e "$target" || -L "$target" ]]; then
@@ -193,6 +208,10 @@ link_files() {
 
   for file in "${FILES[@]}"; do
     link_file "$file"
+  done
+
+  for pair in "${ALIASES[@]}"; do
+    link_file "${pair%%:*}" "${pair#*:}"
   done
 
   for file in "${COPIES[@]}"; do
