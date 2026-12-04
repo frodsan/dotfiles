@@ -20,7 +20,7 @@ brew "rustup"
 brew "tree-sitter-cli"
 brew "worktrunk"
 
-cask "antigravity"
+cask "antigravity-cli"
 cask "claude-code@latest"
 cask "herdr-app"
 cask "rex-app"
