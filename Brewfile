@@ -1,3 +1,5 @@
+tap "anomalyco/tap"
+
 brew "asdf"
 brew "coreutils"
 brew "fd"
@@ -11,6 +13,7 @@ brew "jump"
 brew "lazygit"
 brew "neovim"
 brew "node"
+brew "anomalyco/tap/opencode-v2"
 brew "podman"
 brew "ripgrep"
 brew "tree-sitter-cli"
